@@ -28,6 +28,14 @@ def load_trained_model(model_dir, image_size=None, fallback_model=None):
                 meta = json.load(f)
         except Exception:
             meta = {}
+    train_meta = {}
+    train_cfg_path = os.path.join(model_dir, "train_config.json")
+    if os.path.exists(train_cfg_path):
+        try:
+            with open(train_cfg_path, encoding="utf-8") as f:
+                train_meta = json.load(f)
+        except Exception:
+            train_meta = {}
 
     is_cnn = meta.get("arch") in ("unet", "deeplabv3plus") or (
         os.path.exists(os.path.join(model_dir, "model.pt"))
@@ -58,9 +66,14 @@ def load_trained_model(model_dir, image_size=None, fallback_model=None):
     # image_size só deve ser override explícito ou dict (no config do SegFormer
     # o campo "image_size" é um int legado e não representa a resolução de entrada).
     size_override = image_size or (
-        meta.get("image_size") if isinstance(meta.get("image_size"), dict) else None
+        train_meta.get("image_size") if isinstance(train_meta.get("image_size"), dict)
+        else meta.get("image_size") if isinstance(meta.get("image_size"), dict) else None
     )
     processor = load_saved_processor(model_dir, image_size=size_override)
+    if train_meta:
+        meta["train_config"] = train_meta
+        if train_meta.get("exp"):
+            meta["exp"] = train_meta["exp"]
     meta["image_size"] = processor_image_size(processor)
     return model, processor, meta
 

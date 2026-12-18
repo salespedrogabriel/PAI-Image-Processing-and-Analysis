@@ -1,17 +1,39 @@
 # eval_model.py
 import argparse
+import glob
 import os
 
 from data import IGNORE_INDEX, NUM_CLASSES, get_datasets, parse_image_size, processor_image_size
 from evaluation import evaluate_and_save, load_trained_model
 from utils import make_run_dir
 
+FALLBACK_MODEL_DIR = "./segformer-liaci-final"
+
+
+def find_latest_model_dir(experiments_dir="experiments"):
+    """Modelo mais recente em experiments/<exp>/model (fallback: ./segformer-liaci-final)."""
+    candidates = []
+    for cfg in glob.glob(os.path.join(experiments_dir, "*", "model", "config.json")):
+        d = os.path.dirname(cfg)
+        mtime = os.path.getmtime(cfg)
+        for weights in ("model.safetensors", "model.pt"):
+            wpath = os.path.join(d, weights)
+            if os.path.exists(wpath):
+                mtime = max(mtime, os.path.getmtime(wpath))
+        candidates.append((mtime, d))
+    if candidates:
+        return max(candidates)[1]
+    return FALLBACK_MODEL_DIR
+
 
 def parse_args():
     p = argparse.ArgumentParser(description="Avaliação de modelo de segmentação LIACi")
-    p.add_argument("--model-dir", type=str, default="./segformer-liaci-final")
+    p.add_argument(
+        "--model-dir", type=str, default=None,
+        help="diretório do modelo (default: experiments/<exp>/model mais recente; fallback: ./segformer-liaci-final)",
+    )
     p.add_argument("--split", choices=["val", "validation", "test"], default="test")
-    p.add_argument("--tta", choices=["none", "hflip", "hvflip"], default="none")
+    p.add_argument("--tta", choices=["none", "hflip", "hvflip"], default="hflip")
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--samples", type=int, default=5)
     p.add_argument("--run-base", type=str, default="runs")
@@ -23,6 +45,9 @@ def parse_args():
 
 def main():
     args = parse_args()
+    if args.model_dir is None:
+        args.model_dir = find_latest_model_dir()
+        print(f"Modelo selecionado automaticamente: {args.model_dir}")
     image_size = parse_image_size(args.image_size) if args.image_size else None
     model, processor, _meta = load_trained_model(args.model_dir, image_size=image_size)
 

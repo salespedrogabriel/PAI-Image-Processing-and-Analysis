@@ -25,7 +25,11 @@ from utils import (
 def parse_args():
     p = argparse.ArgumentParser(description="Treino de segmentação LIACi (SegFormer)")
     p.add_argument("--exp", type=str, default="segformer")
-    p.add_argument("--model-name", type=str, default=PRETRAINED_MODEL, help=f"ex.: {PRETRAINED_CHOICES}")
+    p.add_argument(
+        "--model-name", type=str,
+        default="nvidia/segformer-b0-finetuned-ade-512-512",
+        help=f"ex.: {PRETRAINED_CHOICES}",
+    )
     p.add_argument("--image-size", type=str, default="384x672")
     p.add_argument("--aug", choices=["none", "basic", "strong"], default="strong")
     p.add_argument(
@@ -41,10 +45,10 @@ def parse_args():
     p.add_argument("--oversample", choices=["none", "rare"], default="none")
     p.add_argument("--limit-train", type=int, default=0)
     p.add_argument("--lr", type=float, default=1e-4)
-    p.add_argument("--epochs", type=int, default=40)
+    p.add_argument("--epochs", type=int, default=60)
     p.add_argument("--max-steps", type=int, default=-1)
     p.add_argument("--batch-size", type=int, default=2)
-    p.add_argument("--grad-accum", type=int, default=4)
+    p.add_argument("--grad-accum", type=int, default=8)
     p.add_argument("--scheduler", choices=["linear", "cosine"], default="cosine")
     p.add_argument("--warmup-ratio", type=float, default=0.05)
     p.add_argument("--weight-decay", type=float, default=0.01)
@@ -208,7 +212,9 @@ def main():
     os.makedirs(model_dir, exist_ok=True)
     best_model.save_pretrained(model_dir)
     processor.save_pretrained(model_dir)
-    save_config(model_dir, {
+    # Não sobrescrever model_dir/config.json: é o config HF (id2label/arquitetura)
+    # usado pelo from_pretrained. O config do experimento vai em train_config.json.
+    save_config(os.path.join(model_dir, "train_config.json"), {
         **config,
         "best_metric": trainer.state.best_metric,
         "best_checkpoint": best_ckpt,
@@ -228,6 +234,9 @@ def main():
              "config": config, "val_metrics": results["metrics"]},
             f, indent=2,
         )
+    print(
+        f"\nAvaliação final no teste:\n  python eval_model.py --model-dir {model_dir} --split test --tta hflip"
+    )
 
 
 if __name__ == "__main__":

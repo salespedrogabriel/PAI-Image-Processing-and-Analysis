@@ -73,19 +73,25 @@ consolida os experimentos.
 
 ## Como executar
 
-```powershell
-# Treino SegFormer (exemplo da receita principal)
-python train.py --exp e2_b0ade_wce --model-name nvidia/segformer-b0-finetuned-ade-512-512 `
-  --image-size 384x672 --aug strong --loss weighted_ce --oversample none `
-  --lr 1e-4 --epochs 60 --batch-size 2 --grad-accum 8 --scheduler cosine `
-  --warmup-ratio 0.05 --fp16
+Os defaults do `train.py` correspondem à receita principal: SegFormer B0 inicializado
+em `nvidia/segformer-b0-finetuned-ade-512-512`, 384×672, augmentação forte, weighted CE,
+cosine, lr 1e-4, 60 épocas, batch 2 × grad-accum 8 (efetivo 16), fp16. O modelo final é
+salvo em `experiments/<exp>/model` e os logs em `runs/<exp>_<timestamp>/` (incluindo a
+avaliação de validação com métricas por classe em `runs/.../val/`).
 
-# Avaliação em validação/teste (com TTA opcional)
-python eval_model.py --model-dir experiments/e2_b0ade_wce/model --split test --tta hflip
+```powershell
+# Treino (receita principal; sobrescreva flags para variar experimentos)
+python train.py
+
+# Avaliação no teste: usa automaticamente o modelo mais recente de experiments/*/model
+# (fallback: ./segformer-liaci-final), com TTA de flip horizontal por padrão
+python eval_model.py
+
+# Opcional: especificar modelo/sem TTA/validação
+python eval_model.py --model-dir experiments/segformer/model --split val --tta none
 
 # Baseline CNN (UNet MobileNetV2)
-python train_cnn.py --exp e7_unet_mnv2 --arch unet --encoder mobilenet_v2 `
-  --image-size 384x672 --aug strong --loss weighted_ce --lr 3e-4 --epochs 60
+python train_cnn.py --exp e7_unet_mnv2 --arch unet --encoder mobilenet_v2
 
 # Comparação dos experimentos
 python compare_runs.py
@@ -124,13 +130,19 @@ mais forte, inicialização com decoder pré-treinado e oversampling.
 No baseline, em validação: sem TTA mIoU fg 0,4405; com flip horizontal 0,4434; com
 flip H+V 0,4401. Adotamos TTA de flip horizontal na avaliação final.
 
-### Experimentos em andamento (E2–E7)
+### Receita v1 (E2)
 
-Receita v1: B0 ADE20K (`nvidia/segformer-b0-finetuned-ade-512-512`) + loss weighted CE
-(1/√frequência) + augmentação forte + cosine + lr 1e-4 + batch efetivo 16 + fp16;
-seguida por comparações de loss (focal/CE+Dice), oversampling de classes raras,
-resolução nativa 576×1024, B1/B2 e baselines CNN (U-Net MobileNetV2 / DeepLabV3+).
-Os resultados serão consolidados em `compare_runs.py` e atualizados aqui.
+SegFormer B0 inicializado em `nvidia/segformer-b0-finetuned-ade-512-512`, resolução
+384×672, augmentação forte, weighted CE (1/√frequência), cosine, lr 1e-4, 60 épocas,
+batch efetivo 16, fp16. Melhor época pela validação: 44 (**val mIoU fg 0,505**).
+Teste com TTA de flip horizontal: **mIoU todas 0,488 | mIoU foreground 0,464 | pixel
+accuracy 0,810**. Destaques: `corrosion` 0,042 → **0,238** (recall 0,47),
+`anode` 0,390 → 0,434, `marine_growth` 0,464 → 0,505, `over_board_valve` 0,644 → 0,531;
+`defect` permaneceu 0.000 (classe mais rara).
+
+Próximos experimentos: comparação de losses (focal/CE+Dice), oversampling de classes
+raras, resolução nativa 576×1024, B1/B2 e baselines CNN (U-Net MobileNetV2 /
+DeepLabV3+).
 
 ## Referências
 

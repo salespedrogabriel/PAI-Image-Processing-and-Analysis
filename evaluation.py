@@ -1,6 +1,7 @@
 # evaluation.py
 import json
 import os
+import time
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -13,8 +14,8 @@ from data import (
     load_saved_processor, processor_image_size,
 )
 from utils import (
-    compute_confusion_and_metrics, confusion_counts, mean_iou,
-    save_confusion_matrix, save_per_class_metrics, save_config,
+    compute_confusion_and_metrics, confusion_counts, format_duration, macro_prf_from_cm,
+    mean_iou, save_confusion_matrix, save_per_class_metrics, save_config,
 )
 
 
@@ -101,6 +102,7 @@ def predict_logits(model, pixel_values, tta="none"):
 
 def evaluate_dataset(model, dataset, tta="none", batch_size=4, device=None, num_workers=0):
     """Inferência em um split (val/test); retorna métricas, matriz e predições."""
+    eval_start = time.perf_counter()
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     model.to(device)
     model.eval()
@@ -127,11 +129,15 @@ def evaluate_dataset(model, dataset, tta="none", batch_size=4, device=None, num_
     )
     row = cm.sum(axis=1).astype(np.float64)
     acc = np.divide(np.diag(cm), row, out=np.zeros_like(row), where=row > 0)
+    macro_precision, macro_recall, macro_f1 = macro_prf_from_cm(cm)
     metrics = {
         "mean_iou": mean_iou(cm),
         "mean_iou_foreground": mean_iou(cm, classes=FOREGROUND_CLASSES),
         "mean_accuracy": float(acc[row > 0].mean()) if (row > 0).any() else 0.0,
         "pixel_accuracy": float(np.trace(cm) / cm.sum()) if cm.sum() > 0 else 0.0,
+        "macro_precision": macro_precision,
+        "macro_recall": macro_recall,
+        "macro_f1": macro_f1,
         "num_samples": int(len(labels)),
     }
     per_image_iou = [
@@ -141,6 +147,7 @@ def evaluate_dataset(model, dataset, tta="none", batch_size=4, device=None, num_
         )
         for p, g in zip(preds, labels)
     ]
+    metrics["eval_time_s"] = float(time.perf_counter() - eval_start)
     return {
         "metrics": metrics, "cm": cm, "precision": precision, "recall": recall,
         "f1": f1, "ious": ious, "support": support, "preds": preds,
@@ -164,6 +171,8 @@ def print_metrics_table(results):
     print(f"\nmIoU (todas as classes presentes): {m['mean_iou']:.4f}")
     print(f"mIoU (foreground, sem background):  {m['mean_iou_foreground']:.4f}")
     print(f"pixel accuracy: {m['pixel_accuracy']:.4f} | mean accuracy: {m['mean_accuracy']:.4f}")
+    if m.get("eval_time_s") is not None:
+        print(f"tempo de avaliação: {format_duration(m['eval_time_s'])}")
 
 
 def save_sample_figures(results, dataset, processor, out_dir, k=5):

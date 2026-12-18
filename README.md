@@ -49,6 +49,12 @@ resolução e convenção de fundo padronizados:
 * Augmentação apenas no treino: grupo diedral completo (flips + rotações de 90°),
   recorte/escala aleatória (0,75–1,0), jitter fotométrico (brilho/contraste/cor,
   gamma, blur gaussiano e ruído), simulando variações de iluminação/turbidez do ROV.
+  O perfil padrão `--aug strong_v2` adiciona rotação arbitrária (±25°), random
+  affine (escala 0,8–1,2, translação ±8%, shear ±8°; máscara em nearest e bordas
+  ignoradas com `255`) e um ColorJitter mais forte (incluindo matiz); `--aug strong`
+  reproduz a augmentação anterior. O flag `--defect-crop-prob` (default `0.5`) aplica,
+  com essa probabilidade, um crop/zoom em torno de um pixel da classe `defect` em
+  imagens que a contêm (escala 55–85%), mantendo o alinhamento da máscara.
 
 ### Modelos e treino
 
@@ -59,7 +65,9 @@ resolução e convenção de fundo padronizados:
 * Otimizador AdamW, scheduler cosine, warmup de 5%, fp16 (AMP), `seed=42`.
 * Seleção do melhor modelo pela **mIoU foreground na validação**; o conjunto de teste
   é reservado para a avaliação final.
-* Oversampling das imagens com classes raras (opcional).
+* Oversampling das imagens com classes raras: o padrão `--oversample defect` repete
+  `defect` 6× mantendo os repeats das demais classes raras; `--oversample rare` repete
+  as classes raras (defect 3×) e `--oversample none` desativa.
 * TTA (test-time augmentation) por flip horizontal na avaliação.
 * Baselines CNN: U-Net (MobileNetV2) e DeepLabV3+ (ResNet-50) via
   `segmentation_models_pytorch`, mesma pipeline de dados/loss/augmentação.
@@ -71,13 +79,32 @@ Cada execução salva em `runs/<exp>_<timestamp>/`: `config.json`, logs de trein
 classe (CSV), `summary.json` e figuras de amostras (melhores/piores). `compare_runs.py`
 consolida os experimentos.
 
+* `per_class_metrics.csv` é gravado em formato pt-BR para leitura direta no Excel:
+  delimitador `;`, decimal `,`, métricas em 0–1 com 4 casas (`0,8455`) e `support`
+  inteiro. O `summary.json` continua numérico para scripts/comparações.
+* `epoch_metrics.csv` registra por época: `epoch`, `train_loss`, `train_accuracy`,
+  `train_precision`, `train_recall`, `train_f1`, `val_accuracy`, `val_precision`,
+  `val_recall`, `val_f1`, `test_accuracy`, `test_precision`, `test_recall`, `test_f1`,
+  `train_time_s`, `val_time_s`, `test_time_s`, `epoch_time_s`, com uma linha final
+  `TOTAL` somando os tempos. As métricas de treino são coletadas online durante o loop
+  (sem passada extra), as de validação vêm do `compute_metrics` do Trainer e as de teste
+  de uma avaliação do split de teste ao fim de cada época, sem TTA (acrescenta ~20 s por
+  época). Acurácias de pixel em porcentagem (`77,25%`), precision/recall/F1 como média
+  macro sobre todas as classes presentes (`0,8455`) e tempos em segundos (`123,45`).
+  Os totais também ficam em `run_info.json` e no config do modelo (`timings`).
+* O `eval_model.py` mantém a pasta própria da execução e também copia os resultados para
+  a pasta do treino que gerou o modelo (`runs/<treino>/test/`, ou
+  `runs/<treino>/val_eval/` para `--split val`). O `summary.json` registra o tempo total
+  da avaliação em `metrics.eval_time_s`.
+
 ## Como executar
 
 Os defaults do `train.py` correspondem à receita principal: SegFormer B0 inicializado
-em `nvidia/segformer-b0-finetuned-ade-512-512`, 384×672, augmentação forte, weighted CE,
-cosine, lr 1e-4, 60 épocas, batch 2 × grad-accum 8 (efetivo 16), fp16. O modelo final é
-salvo em `experiments/<exp>/model` e os logs em `runs/<exp>_<timestamp>/` (incluindo a
-avaliação de validação com métricas por classe em `runs/.../val/`).
+em `nvidia/segformer-b0-finetuned-ade-512-512`, 384×672, `aug=strong_v2`,
+`oversample=defect`, `defect-crop-prob=0.5`, weighted CE, cosine, lr 1e-4, 60 épocas,
+batch 2 × grad-accum 8 (efetivo 16), fp16. O modelo final é salvo em
+`experiments/<exp>/model` e os logs em `runs/<exp>_<timestamp>/` (incluindo a avaliação
+de validação com métricas por classe em `runs/.../val/`).
 
 ```powershell
 # Treino (receita principal; sobrescreva flags para variar experimentos)
@@ -93,9 +120,21 @@ python eval_model.py --model-dir experiments/segformer/model --split val --tta n
 # Baseline CNN (UNet MobileNetV2)
 python train_cnn.py --exp e7_unet_mnv2 --arch unet --encoder mobilenet_v2
 
+# Baselines/ablações: receita anterior ou sem os ajustes de defect
+python train.py --exp baseline_old --aug strong --oversample none --defect-crop-prob 0
+python train.py --exp e_def_aug --aug strong_v2 --oversample none --defect-crop-prob 0
+python train.py --exp e_def_os --aug strong_v2 --oversample defect --defect-crop-prob 0
+
+# Opcional: ajuste de loss/peso complementar (sem mudança de código)
+python train.py --exp e_def_loss --loss weighted_ce_dice --weight-clip-max 4.0
+
 # Comparação dos experimentos
 python compare_runs.py
 ```
+
+> Observação: o `data.py` define `USE_HUB_KERNELS=NO`, desativando a kernelização
+> remota opcional do `transformers` (que pode tentar baixar kernels do HF Hub e falhar
+> com HTTP 429 durante `model.eval()`). O modelo usa o fallback PyTorch padrão.
 
 ## Experimentos e resultados
 

@@ -1,7 +1,11 @@
 # data.py
 import json
+import math
 import os
 import random
+
+# Evita kernelização remota do transformers via HF Hub (pode falhar com HTTP 429/offline).
+os.environ.setdefault("USE_HUB_KERNELS", "NO")
 
 import numpy as np
 import torch
@@ -52,6 +56,7 @@ DATASET_CONFIG = "liaci"
 # Multiplicidade de amostragem para imagens que contêm classes raras
 # (defect, corrosion, over_board_valve, anode, bilge_keel)
 RARE_REPEATS = {4: 3, 5: 2, 3: 2, 7: 2, 8: 2}
+DEFECT_REPEATS = {4: 6}
 
 
 def parse_image_size(spec):
@@ -84,6 +89,10 @@ def _dihedral(image, mask):
     return image, mask
 
 
+def _has_class(mask, cls):
+    return bool((np.asarray(mask) == cls).any())
+
+
 def _random_crop(image, mask, scale_range=(0.75, 1.0)):
     W, H = image.size
     s = random.uniform(*scale_range)
@@ -98,6 +107,96 @@ def _random_crop(image, mask, scale_range=(0.75, 1.0)):
         image = image.resize((W, H), Image.BILINEAR)
         mask = mask.resize((W, H), Image.NEAREST)
     return image, mask
+
+
+def _defect_focused_crop(image, mask, scale_range=(0.55, 0.85), jitter=0.10):
+    """Crop/zoom em torno de um pixel da classe defect, mantendo o alinhamento da máscara."""
+    mask_arr = np.asarray(mask)
+    ys, xs = np.nonzero(mask_arr == 4)
+    if xs.size == 0:
+        return image, mask
+    W, H = image.size
+    s = random.uniform(*scale_range)
+    cw = min(W, max(32, int(round(W * s))))
+    ch = min(H, max(32, int(round(H * s))))
+    k = random.randrange(xs.size)
+    cx = float(xs[k]) + random.uniform(-jitter, jitter) * cw
+    cy = float(ys[k]) + random.uniform(-jitter, jitter) * ch
+    left = int(round(cx - cw / 2.0))
+    top = int(round(cy - ch / 2.0))
+    left = min(max(left, 0), W - cw)
+    top = min(max(top, 0), H - ch)
+    box = (left, top, left + cw, top + ch)
+    image = image.crop(box)
+    mask = mask.crop(box)
+    if (cw, ch) != (W, H):
+        image = image.resize((W, H), Image.BILINEAR)
+        mask = mask.resize((W, H), Image.NEAREST)
+    return image, mask
+
+
+def _random_affine(
+    image, mask, max_rotate=25.0, scale_range=(0.8, 1.2),
+    max_translate=0.08, max_shear=8.0,
+):
+    """Rotação/escala/translação/shear aleatórios com image bilinear e mask nearest."""
+    W, H = image.size
+    angle = math.radians(random.uniform(-max_rotate, max_rotate))
+    scale = random.uniform(*scale_range)
+    shx = math.tan(math.radians(random.uniform(-max_shear, max_shear)))
+    shy = math.tan(math.radians(random.uniform(-max_shear, max_shear)))
+    tx = random.uniform(-max_translate, max_translate) * W
+    ty = random.uniform(-max_translate, max_translate) * H
+
+    shear = np.array([[1.0, shx], [shy, 1.0]], dtype=np.float64)
+    rot = np.array([
+        [math.cos(angle), -math.sin(angle)],
+        [math.sin(angle), math.cos(angle)],
+    ], dtype=np.float64)
+    fwd = rot @ shear * scale
+    inv = np.linalg.inv(fwd)
+    center = np.array([W / 2.0, H / 2.0], dtype=np.float64)
+    offset = center - inv @ (center + np.array([tx, ty], dtype=np.float64))
+    a, b = inv[0, 0], inv[0, 1]
+    d, e = inv[1, 0], inv[1, 1]
+    c, f = offset[0], offset[1]
+    coeffs = (a, b, c, d, e, f)
+    image = image.transform(
+        (W, H), Image.Transform.AFFINE, coeffs,
+        resample=Image.Resampling.BILINEAR, fillcolor=(0, 0, 0),
+    )
+    mask = mask.transform(
+        (W, H), Image.Transform.AFFINE, coeffs,
+        resample=Image.Resampling.NEAREST, fillcolor=IGNORE_INDEX,
+    )
+    return image, mask
+
+
+def _color_jitter(image):
+    image = image.convert("RGB")
+    if random.random() < 0.8:
+        image = ImageEnhance.Brightness(image).enhance(random.uniform(0.65, 1.35))
+    if random.random() < 0.8:
+        image = ImageEnhance.Contrast(image).enhance(random.uniform(0.65, 1.35))
+    if random.random() < 0.8:
+        image = ImageEnhance.Color(image).enhance(random.uniform(0.5, 1.5))
+    if random.random() < 0.4:
+        hue_factor = random.uniform(-0.05, 0.05)
+        hsv = np.asarray(image.convert("HSV"), dtype=np.int16).copy()
+        hsv[..., 0] = (hsv[..., 0] + int(round(hue_factor * 255))) % 256
+        image = Image.fromarray(hsv.astype(np.uint8), mode="HSV").convert("RGB")
+    if random.random() < 0.4:
+        gamma = random.uniform(0.65, 1.5)
+        lut = [int(255 * ((i / 255.0) ** gamma)) for i in range(256)] * 3
+        image = image.point(lut)
+    if random.random() < 0.2:
+        image = image.filter(ImageFilter.GaussianBlur(radius=random.uniform(0.5, 1.8)))
+    if random.random() < 0.25:
+        arr = np.asarray(image, dtype=np.float32)
+        noise = np.random.normal(0.0, random.uniform(2.0, 10.0), arr.shape).astype(np.float32)
+        arr = np.clip(arr + noise, 0, 255).astype(np.uint8)
+        image = Image.fromarray(arr)
+    return image
 
 
 def _photometric(image, strong=True):
@@ -130,7 +229,7 @@ def _photometric(image, strong=True):
     return image
 
 
-def _augment(image, mask, mode="strong"):
+def _augment(image, mask, mode="strong", defect_crop_prob=0.0):
     if mode == "basic":
         if random.random() < 0.5:
             image = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
@@ -143,7 +242,19 @@ def _augment(image, mask, mode="strong"):
         image, mask = _dihedral(image, mask)
         if random.random() < 0.5:
             image, mask = _random_crop(image, mask)
+        if defect_crop_prob > 0 and random.random() < defect_crop_prob:
+            image, mask = _defect_focused_crop(image, mask)
         image = _photometric(image, strong=True)
+        return image, mask
+    if mode == "strong_v2":
+        image, mask = _dihedral(image, mask)
+        if random.random() < 0.5:
+            image, mask = _random_crop(image, mask)
+        if defect_crop_prob > 0 and random.random() < defect_crop_prob:
+            image, mask = _defect_focused_crop(image, mask)
+        if random.random() < 0.6:
+            image, mask = _random_affine(image, mask)
+        image = _color_jitter(image)
         return image, mask
     return image, mask
 
@@ -151,16 +262,20 @@ def _augment(image, mask, mode="strong"):
 class SegmentTransform:
     """Transform batch de imagens/máscaras; classe de topo para ser picklable (DataLoader workers)."""
 
-    def __init__(self, processor, augment="none"):
+    def __init__(self, processor, augment="none", defect_crop_prob=0.0):
         self.processor = processor
         self.augment = augment
+        self.defect_crop_prob = defect_crop_prob
 
     def __call__(self, example_batch):
         images = [_as_pil(x, "RGB") for x in example_batch["image"]]
         masks = [_as_pil(x, "L") for x in example_batch["mask"]]
         if self.augment != "none":
             for i in range(len(images)):
-                images[i], masks[i] = _augment(images[i], masks[i], mode=self.augment)
+                images[i], masks[i] = _augment(
+                    images[i], masks[i], mode=self.augment,
+                    defect_crop_prob=self.defect_crop_prob,
+                )
         # segmentation_maps garante que a máscara é redimensionada junto com a
         # imagem (nearest), mantendo o alinhamento espacial.
         inputs = self.processor(images=images, segmentation_maps=masks, return_tensors="pt")
@@ -168,8 +283,8 @@ class SegmentTransform:
         return inputs
 
 
-def _make_transform(processor, augment="none"):
-    return SegmentTransform(processor, augment=augment)
+def _make_transform(processor, augment="none", defect_crop_prob=0.0):
+    return SegmentTransform(processor, augment=augment, defect_crop_prob=defect_crop_prob)
 
 
 def get_processor(model_name=PRETRAINED_MODEL, image_size=IMAGE_SIZE):
@@ -187,7 +302,7 @@ def processor_image_size(processor):
     return {"height": int(size["height"]), "width": int(size["width"])}
 
 
-def get_datasets(image_size=IMAGE_SIZE, aug="strong", processor=None):
+def get_datasets(image_size=IMAGE_SIZE, aug="strong", processor=None, defect_crop_prob=0.0):
     """Carrega o dataset LIACi e aplica transformações"""
     ds = load_dataset(DATASET_NAME, DATASET_CONFIG)
     train_ds = ds["train"]
@@ -197,7 +312,9 @@ def get_datasets(image_size=IMAGE_SIZE, aug="strong", processor=None):
     if processor is None:
         processor = get_processor(image_size=image_size)
 
-    train_ds.set_transform(_make_transform(processor, augment=aug))
+    train_ds.set_transform(
+        _make_transform(processor, augment=aug, defect_crop_prob=defect_crop_prob)
+    )
     val_ds.set_transform(_make_transform(processor, augment="none"))
     test_ds.set_transform(_make_transform(processor, augment="none"))
 
@@ -277,11 +394,15 @@ def get_class_weights(stats=None, power=0.5, clip=(0.2, 3.0)):
     return torch.tensor(w, dtype=torch.float32)
 
 
-def build_oversampled_indices(stats=None, repeats=None):
+def build_oversampled_indices(stats=None, repeats=None, mode="rare"):
     """Lista de índices do treino com repetição das imagens que contêm classes raras."""
     if stats is None:
         stats = get_dataset_stats("train")
-    repeats = RARE_REPEATS if repeats is None else repeats
+    if repeats is None:
+        repeats = (
+            {**RARE_REPEATS, **DEFECT_REPEATS}
+            if mode == "defect" else RARE_REPEATS
+        )
     n = int(stats["num_images"])
     mult = np.ones(n, dtype=np.int64)
     for cls, rep in repeats.items():

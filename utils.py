@@ -23,6 +23,78 @@ def save_config(run_dir, config):
         json.dump(config, f, indent=2)
 
 
+def format_ptbr_number(value, decimals=4):
+    if value is None:
+        return ""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if not np.isfinite(v):
+        return ""
+    return f"{v:.{decimals}f}".replace(".", ",")
+
+
+def format_ptbr_percent(value, decimals=2):
+    if value is None:
+        return ""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if not np.isfinite(v):
+        return ""
+    return f"{v * 100:.{decimals}f}".replace(".", ",") + "%"
+
+
+EPOCH_METRICS_FIELDS = [
+    "epoch", "train_loss",
+    "train_accuracy", "train_precision", "train_recall", "train_f1",
+    "val_accuracy", "val_precision", "val_recall", "val_f1",
+    "test_accuracy", "test_precision", "test_recall", "test_f1",
+    "train_time_s", "val_time_s", "test_time_s", "epoch_time_s",
+]
+
+
+def format_duration(seconds):
+    if seconds is None:
+        return ""
+    try:
+        total = float(seconds)
+    except (TypeError, ValueError):
+        return str(seconds)
+    if total < 60:
+        return f"{total:.1f}s"
+    minutes, sec = divmod(total, 60)
+    if minutes < 60:
+        return f"{int(minutes)}m {sec:.1f}s"
+    hours, minutes = divmod(int(minutes), 60)
+    return f"{hours}h {minutes}m {sec:.0f}s"
+
+
+def save_epoch_metrics(run_dir, rows):
+    path = os.path.join(run_dir, "epoch_metrics.csv")
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f, delimiter=";")
+        writer.writerow(EPOCH_METRICS_FIELDS)
+        for row in rows:
+            out = []
+            for field in EPOCH_METRICS_FIELDS:
+                value = row.get(field)
+                if field == "epoch":
+                    out.append(value if isinstance(value, str) else int(value))
+                elif field.endswith("_time_s"):
+                    out.append(format_ptbr_number(value, 2))
+                elif field == "train_loss":
+                    out.append(format_ptbr_number(value, 4))
+                elif field.endswith("_accuracy"):
+                    out.append(format_ptbr_percent(value, 2))
+                else:
+                    out.append(format_ptbr_number(value, 4))
+            writer.writerow(out)
+    return path
+
+
 def save_train_log(run_dir, log_history):
     fields = ["step", "epoch", "loss", "grad_norm", "learning_rate"]
     rows = []
@@ -40,7 +112,8 @@ def save_train_log(run_dir, log_history):
 def save_eval_log(run_dir, log_history):
     fields = [
         "epoch", "eval_loss", "eval_mean_iou", "eval_mean_iou_foreground",
-        "eval_mean_accuracy", "eval_pixel_accuracy", "eval_runtime",
+        "eval_mean_accuracy", "eval_pixel_accuracy", "eval_macro_precision",
+        "eval_macro_recall", "eval_macro_f1", "eval_runtime",
     ]
     rows = []
     for entry in log_history:
@@ -108,6 +181,43 @@ def mean_iou(cm, classes=None):
     return float(iou[present].mean()) if present.any() else 0.0
 
 
+def macro_prf_from_cm(cm):
+    """Média macro de precision, recall e F1 sobre as classes presentes (linha ou coluna > 0)."""
+    tp = np.diag(cm).astype(np.float64)
+    row = cm.sum(axis=1).astype(np.float64)
+    col = cm.sum(axis=0).astype(np.float64)
+    precision = np.divide(tp, col, out=np.zeros_like(tp), where=col > 0)
+    recall = np.divide(tp, row, out=np.zeros_like(tp), where=row > 0)
+    denom = precision + recall
+    f1 = np.divide(2.0 * precision * recall, denom, out=np.zeros_like(tp), where=denom > 0)
+    present = (row + col) > 0
+    if not present.any():
+        return 0.0, 0.0, 0.0
+    return (
+        float(precision[present].mean()),
+        float(recall[present].mean()),
+        float(f1[present].mean()),
+    )
+
+
+def accumulate_confusion_torch(cm, logits, labels, num_classes=11, ignore_index=255):
+    """Acumula no tensor cm (int64) a matriz de confusão das predições de um batch."""
+    with torch.no_grad():
+        if logits.shape[-2:] != labels.shape[-2:]:
+            logits = F.interpolate(
+                logits, size=labels.shape[-2:], mode="bilinear", align_corners=False
+            )
+        preds = logits.argmax(dim=1)
+        valid = labels != ignore_index
+        if valid.any():
+            idx = labels[valid].long() * num_classes + preds[valid].long()
+            counts = torch.bincount(idx, minlength=num_classes * num_classes)
+            cm = cm + counts.reshape(num_classes, num_classes).to(
+                device=cm.device, dtype=cm.dtype
+            )
+    return cm
+
+
 def compute_confusion_and_metrics(preds, gts, num_classes=11, ignore_index=255):
     cm = confusion_counts(preds, gts, num_classes=num_classes, ignore_index=ignore_index)
     tp = np.diag(cm).astype(np.float64)
@@ -137,11 +247,15 @@ def make_compute_metrics(num_classes=11, ignore_index=255, foreground_classes=No
         iou, present = iou_from_confusion(cm)
         row = cm.sum(axis=1).astype(np.float64)
         acc = np.divide(np.diag(cm), row, out=np.zeros_like(row), where=row > 0)
+        macro_precision, macro_recall, macro_f1 = macro_prf_from_cm(cm)
         return {
             "mean_iou": float(iou[present].mean()) if present.any() else 0.0,
             "mean_iou_foreground": mean_iou(cm, classes=foreground_classes),
             "mean_accuracy": float(acc[row > 0].mean()) if (row > 0).any() else 0.0,
             "pixel_accuracy": float(np.diag(cm).sum() / cm.sum()) if cm.sum() > 0 else 0.0,
+            "macro_precision": macro_precision,
+            "macro_recall": macro_recall,
+            "macro_f1": macro_f1,
         }
 
     return compute_metrics
@@ -196,8 +310,15 @@ def save_per_class_metrics(run_dir, precision, recall, f1, ious, support, class_
     if class_names is None:
         class_names = [f"class_{i}" for i in range(len(precision))]
     path = os.path.join(run_dir, "per_class_metrics.csv")
-    with open(path, "w", newline="") as f:
-        writer = csv.writer(f)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f, delimiter=";")
         writer.writerow(["class", "precision", "recall", "f1", "iou", "support"])
         for i, name in enumerate(class_names):
-            writer.writerow([name, precision[i], recall[i], f1[i], ious[i], support[i]])
+            writer.writerow([
+                name,
+                format_ptbr_number(precision[i], 4),
+                format_ptbr_number(recall[i], 4),
+                format_ptbr_number(f1[i], 4),
+                format_ptbr_number(ious[i], 4),
+                int(support[i]),
+            ])

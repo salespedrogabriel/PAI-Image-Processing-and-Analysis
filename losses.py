@@ -1,9 +1,12 @@
 # losses.py
 import os
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from transformers import Trainer
+
+from utils import accumulate_confusion_torch
 
 
 def _upsample_logits(logits, labels):
@@ -111,7 +114,10 @@ def build_loss(
 class SegTrainer(Trainer):
     """Trainer com compute_loss customizado para segmentação."""
 
-    def __init__(self, *args, loss_fn=None, **kwargs):
+    def __init__(
+        self, *args, loss_fn=None, collect_train_metrics=False,
+        num_classes=11, ignore_index=255, **kwargs,
+    ):
         super().__init__(*args, **kwargs)
         self.loss_fn = loss_fn
         # Garante que o Trainer divida a loss por gradient_accumulation_steps
@@ -119,6 +125,29 @@ class SegTrainer(Trainer):
         self.model_accepts_loss_kwargs = False
         if hasattr(self, "loss_is_scaled_for_ga"):
             self.loss_is_scaled_for_ga = False
+        self.collect_train_metrics = collect_train_metrics
+        self.num_classes = num_classes
+        self.ignore_index = ignore_index
+        self._train_cm = None
+        self._train_loss_sum = 0.0
+        self._train_valid_pixels = 0
+
+    def reset_train_metrics(self):
+        self._train_cm = torch.zeros(
+            (self.num_classes, self.num_classes), dtype=torch.int64
+        )
+        self._train_loss_sum = 0.0
+        self._train_valid_pixels = 0
+
+    def get_train_metrics(self):
+        cm = self._train_cm if self._train_cm is not None else torch.zeros(
+            (self.num_classes, self.num_classes), dtype=torch.int64
+        )
+        loss = (
+            self._train_loss_sum / self._train_valid_pixels
+            if self._train_valid_pixels > 0 else None
+        )
+        return {"loss": loss, "cm": cm.cpu().numpy()}
 
     def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
         if self.loss_fn is None:
@@ -126,6 +155,17 @@ class SegTrainer(Trainer):
         labels = inputs.pop("labels")
         outputs = model(**inputs)
         loss = self.loss_fn(outputs.logits, labels)
+        if self.collect_train_metrics and model.training:
+            if self._train_cm is None:
+                self.reset_train_metrics()
+            self._train_cm = accumulate_confusion_torch(
+                self._train_cm, outputs.logits.detach(), labels.detach(),
+                num_classes=self.num_classes, ignore_index=self.ignore_index,
+            )
+            valid = int((labels != self.ignore_index).sum().item())
+            if valid > 0:
+                self._train_loss_sum += float(loss.detach()) * valid
+                self._train_valid_pixels += valid
         return (loss, outputs) if return_outputs else loss
 
     def _load_best_model(self):

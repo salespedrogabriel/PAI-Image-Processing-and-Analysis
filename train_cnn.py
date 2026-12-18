@@ -4,7 +4,9 @@ import csv
 import json
 import math
 import os
+import time
 
+import numpy as np
 import torch
 from torch.utils.data import DataLoader
 from transformers import set_seed
@@ -16,7 +18,10 @@ from data import (
 )
 from evaluation import evaluate_dataset, print_metrics_table, save_evaluation
 from losses import build_loss
-from utils import make_run_dir, plot_miou_curve, save_config
+from utils import (
+    accumulate_confusion_torch, format_duration, macro_prf_from_cm, make_run_dir,
+    plot_miou_curve, save_config, save_epoch_metrics,
+)
 
 
 LOSS_CHOICES = [
@@ -30,7 +35,11 @@ def parse_args():
     p.add_argument("--arch", choices=["unet", "deeplabv3plus"], default="unet")
     p.add_argument("--encoder", type=str, default="mobilenet_v2")
     p.add_argument("--image-size", type=str, default="384x672")
-    p.add_argument("--aug", choices=["none", "basic", "strong"], default="strong")
+    p.add_argument("--aug", choices=["none", "basic", "strong", "strong_v2"], default="strong_v2")
+    p.add_argument(
+        "--defect-crop-prob", type=float, default=0.5,
+        help="probabilidade de aplicar crop focado na classe defect (aug=strong/strong_v2)",
+    )
     p.add_argument("--loss", default="weighted_ce", choices=LOSS_CHOICES)
     p.add_argument("--focal-gamma", type=float, default=2.0)
     p.add_argument("--dice-weight", type=float, default=0.5)
@@ -38,7 +47,7 @@ def parse_args():
     p.add_argument("--weight-clip-min", type=float, default=0.2)
     p.add_argument("--weight-clip-max", type=float, default=3.0)
     p.add_argument("--label-smoothing", type=float, default=0.0)
-    p.add_argument("--oversample", choices=["none", "rare"], default="none")
+    p.add_argument("--oversample", choices=["none", "rare", "defect"], default="defect")
     p.add_argument("--limit-train", type=int, default=0)
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--epochs", type=int, default=60)
@@ -100,7 +109,9 @@ def main():
     out_dir = args.out_dir or os.path.join("experiments", args.exp)
     os.makedirs(out_dir, exist_ok=True)
 
-    train_ds, val_ds, test_ds, processor = get_datasets(image_size=image_size, aug=args.aug)
+    train_ds, val_ds, test_ds, processor = get_datasets(
+        image_size=image_size, aug=args.aug, defect_crop_prob=args.defect_crop_prob,
+    )
     n_train_base = len(train_ds)
 
     needs_stats = (
@@ -115,8 +126,8 @@ def main():
         )
 
     indices = list(range(n_train_base))
-    if args.oversample == "rare":
-        indices = build_oversampled_indices(stats)
+    if args.oversample != "none":
+        indices = build_oversampled_indices(stats, mode=args.oversample)
     if args.limit_train > 0:
         indices = indices[:args.limit_train]
     if args.oversample != "none" or args.limit_train > 0:
@@ -152,6 +163,7 @@ def main():
         "dataset": f"{DATASET_NAME}/{DATASET_CONFIG}",
         "image_size": image_size,
         "aug": args.aug,
+        "defect_crop_prob": args.defect_crop_prob,
         "loss": args.loss,
         "focal_gamma": args.focal_gamma,
         "dice_weight": args.dice_weight,
@@ -183,6 +195,7 @@ def main():
 
     train_rows = []
     eval_rows = []
+    epoch_rows = []
     best_metric = -1.0
     best_epoch = 0
     model_dir = os.path.join(out_dir, "model")
@@ -191,9 +204,13 @@ def main():
     global_step = 0
 
     for epoch in range(1, args.epochs + 1):
+        epoch_start = time.perf_counter()
         model.train()
         epoch_loss = 0.0
         n_batches = 0
+        train_cm = torch.zeros((NUM_CLASSES, NUM_CLASSES), dtype=torch.int64, device=device)
+        train_loss_sum = 0.0
+        train_valid_pixels = 0
         last_grad_norm = 0.0
         optimizer.zero_grad(set_to_none=True)
         accum = 0
@@ -203,6 +220,14 @@ def main():
             with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=use_amp):
                 logits = model(pv)
                 loss = loss_fn(logits, labels)
+            train_cm = accumulate_confusion_torch(
+                train_cm, logits.detach(), labels,
+                num_classes=NUM_CLASSES, ignore_index=IGNORE_INDEX,
+            )
+            valid_pixels = int((labels != IGNORE_INDEX).sum().item())
+            if valid_pixels > 0:
+                train_loss_sum += float(loss.item()) * valid_pixels
+                train_valid_pixels += valid_pixels
             loss_scaled = loss / args.grad_accum
             if scaler is not None:
                 scaler.scale(loss_scaled).backward()
@@ -249,8 +274,16 @@ def main():
             "learning_rate": scheduler.get_last_lr()[0],
         })
 
+        train_time = time.perf_counter() - epoch_start
+        val_start = time.perf_counter()
         results = run_eval(model, val_ds, args.eval_batch_size)
+        val_time = time.perf_counter() - val_start
         m = results["metrics"]
+        test_start = time.perf_counter()
+        test_results = run_eval(model, test_ds, args.eval_batch_size)
+        test_time = time.perf_counter() - test_start
+        tm = test_results["metrics"]
+        epoch_time = time.perf_counter() - epoch_start
         eval_rows.append({
             "epoch": epoch,
             "eval_loss": "",
@@ -260,16 +293,61 @@ def main():
             "eval_pixel_accuracy": m["pixel_accuracy"],
             "eval_runtime": "",
         })
+        train_cm_np = train_cm.cpu().numpy()
+        cm_total = train_cm_np.sum()
+        train_acc = float(np.trace(train_cm_np) / cm_total) if cm_total > 0 else 0.0
+        train_p, train_r, train_f1 = macro_prf_from_cm(train_cm_np)
+        train_loss_epoch = (
+            train_loss_sum / train_valid_pixels
+            if train_valid_pixels > 0 else epoch_loss / max(1, n_batches)
+        )
+        epoch_rows.append({
+            "epoch": epoch,
+            "train_loss": train_loss_epoch,
+            "train_accuracy": train_acc,
+            "train_precision": train_p,
+            "train_recall": train_r,
+            "train_f1": train_f1,
+            "val_accuracy": m["pixel_accuracy"],
+            "val_precision": m["macro_precision"],
+            "val_recall": m["macro_recall"],
+            "val_f1": m["macro_f1"],
+            "test_accuracy": tm["pixel_accuracy"],
+            "test_precision": tm["macro_precision"],
+            "test_recall": tm["macro_recall"],
+            "test_f1": tm["macro_f1"],
+            "train_time_s": train_time,
+            "val_time_s": val_time,
+            "test_time_s": test_time,
+            "epoch_time_s": epoch_time,
+        })
+        save_epoch_metrics(run_dir, epoch_rows)
         print(
-            f"epoch {epoch}/{args.epochs} loss={epoch_loss / max(1, n_batches):.4f} "
+            f"epoch {epoch}/{args.epochs} loss={train_loss_epoch:.4f} "
             f"val mIoU={m['mean_iou']:.4f} fg={m['mean_iou_foreground']:.4f} "
-            f"pacc={m['pixel_accuracy']:.4f}"
+            f"pacc={m['pixel_accuracy']:.4f} | test pacc={tm['pixel_accuracy']:.4f} | "
+            f"tempo={format_duration(epoch_time)} "
+            f"(treino {format_duration(train_time)}, "
+            f"val {format_duration(val_time)}, teste {format_duration(test_time)})"
         )
         if m["mean_iou_foreground"] > best_metric:
             best_metric = m["mean_iou_foreground"]
             best_epoch = epoch
             torch.save(model.state_dict(), best_path)
             print(f"  novo melhor modelo (epoch {epoch}, fg={best_metric:.4f})")
+
+    time_fields = ["train_time_s", "val_time_s", "test_time_s", "epoch_time_s"]
+    timings = {
+        field: float(sum(row.get(field) or 0.0 for row in epoch_rows))
+        for field in time_fields
+    }
+    save_epoch_metrics(run_dir, epoch_rows + [{"epoch": "TOTAL", **timings}])
+    print(
+        f"[tempo total] treino={format_duration(timings['train_time_s'])} | "
+        f"val={format_duration(timings['val_time_s'])} | "
+        f"teste={format_duration(timings['test_time_s'])} | "
+        f"total={format_duration(timings['epoch_time_s'])}"
+    )
 
     def _write_csv(path, rows, fields):
         with open(path, "w", newline="", encoding="utf-8") as f:
@@ -292,7 +370,10 @@ def main():
     # Salva configuração/processor e carrega o melhor modelo para a avaliação final
     model.load_state_dict(torch.load(best_path, map_location=device))
     processor.save_pretrained(model_dir)
-    save_config(model_dir, {**config, "best_metric": best_metric, "best_epoch": best_epoch})
+    save_config(model_dir, {
+        **config, "run_dir": run_dir, "timings": timings,
+        "best_metric": best_metric, "best_epoch": best_epoch,
+    })
     print(f"Melhor modelo (epoch {best_epoch}, fg={best_metric:.4f}) salvo em {model_dir}")
 
     results = evaluate_dataset(model, val_ds, tta="none", batch_size=args.eval_batch_size)
@@ -304,7 +385,7 @@ def main():
     with open(os.path.join(run_dir, "run_info.json"), "w", encoding="utf-8") as f:
         json.dump(
             {"run_dir": run_dir, "model_dir": model_dir, "exp": args.exp,
-             "config": config, "val_metrics": results["metrics"]},
+             "config": config, "val_metrics": results["metrics"], "timings": timings},
             f, indent=2,
         )
 

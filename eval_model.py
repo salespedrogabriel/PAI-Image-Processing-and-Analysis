@@ -1,10 +1,11 @@
 # eval_model.py
 import argparse
 import glob
+import json
 import os
 
 from data import IGNORE_INDEX, NUM_CLASSES, get_datasets, parse_image_size, processor_image_size
-from evaluation import evaluate_and_save, load_trained_model
+from evaluation import evaluate_and_save, load_trained_model, save_evaluation
 from utils import make_run_dir
 
 FALLBACK_MODEL_DIR = "./segformer-liaci-final"
@@ -24,6 +25,33 @@ def find_latest_model_dir(experiments_dir="experiments"):
     if candidates:
         return max(candidates)[1]
     return FALLBACK_MODEL_DIR
+
+
+def find_train_run_dir(meta, model_dir, run_base="runs"):
+    """Descobre a pasta do treinamento que gerou o modelo."""
+    train_cfg = meta.get("train_config") or {}
+    for candidate in (train_cfg.get("run_dir"), meta.get("run_dir")):
+        if not candidate:
+            continue
+        path = candidate if os.path.isabs(candidate) else os.path.abspath(candidate)
+        if os.path.isdir(path):
+            return path
+    model_abs = os.path.abspath(model_dir)
+    matches = []
+    for info_path in glob.glob(os.path.join(run_base, "*", "run_info.json")):
+        try:
+            with open(info_path, encoding="utf-8") as f:
+                info = json.load(f)
+        except Exception:
+            continue
+        info_model = info.get("model_dir")
+        if not info_model or os.path.abspath(info_model) != model_abs:
+            continue
+        run_dir = info.get("run_dir") or os.path.dirname(info_path)
+        matches.append((os.path.getmtime(info_path), run_dir))
+    if matches:
+        return max(matches)[1]
+    return None
 
 
 def parse_args():
@@ -49,7 +77,7 @@ def main():
         args.model_dir = find_latest_model_dir()
         print(f"Modelo selecionado automaticamente: {args.model_dir}")
     image_size = parse_image_size(args.image_size) if args.image_size else None
-    model, processor, _meta = load_trained_model(args.model_dir, image_size=image_size)
+    model, processor, meta = load_trained_model(args.model_dir, image_size=image_size)
 
     _, val_ds, test_ds, _ = get_datasets(processor=processor, aug="none")
     split = "validation" if args.split in ("val", "validation") else "test"
@@ -76,6 +104,18 @@ def main():
         batch_size=args.batch_size, save_samples=args.samples,
     )
     print(f"Resultados salvos em {run_dir}")
+
+    train_run_dir = find_train_run_dir(meta, args.model_dir, run_base=args.run_base)
+    if train_run_dir:
+        linked_name = "test" if split == "test" else "val_eval"
+        linked_dir = os.path.join(train_run_dir, linked_name)
+        if os.path.abspath(linked_dir) != os.path.abspath(run_dir):
+            save_evaluation(
+                linked_dir, results,
+                config={**config, "run_dir": run_dir, "train_run_dir": train_run_dir},
+                dataset=ds, processor=processor, save_samples=args.samples,
+            )
+            print(f"Resultados também salvos na pasta do treino: {linked_dir}")
 
 
 if __name__ == "__main__":

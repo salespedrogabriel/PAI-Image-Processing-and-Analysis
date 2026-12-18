@@ -15,6 +15,7 @@ from data import (
     parse_image_size,
 )
 from evaluation import evaluate_dataset, print_metrics_table, save_evaluation
+from callbacks import EpochMetricsCallback
 from losses import SegTrainer, build_loss
 from utils import (
     make_compute_metrics, make_run_dir, plot_miou_curve, save_config,
@@ -31,7 +32,11 @@ def parse_args():
         help=f"ex.: {PRETRAINED_CHOICES}",
     )
     p.add_argument("--image-size", type=str, default="384x672")
-    p.add_argument("--aug", choices=["none", "basic", "strong"], default="strong")
+    p.add_argument("--aug", choices=["none", "basic", "strong", "strong_v2"], default="strong_v2")
+    p.add_argument(
+        "--defect-crop-prob", type=float, default=0.5,
+        help="probabilidade de aplicar crop focado na classe defect (aug=strong/strong_v2)",
+    )
     p.add_argument(
         "--loss", default="weighted_ce",
         choices=["ce", "weighted_ce", "focal", "weighted_focal", "ce_dice", "weighted_ce_dice"],
@@ -42,7 +47,7 @@ def parse_args():
     p.add_argument("--weight-clip-min", type=float, default=0.2)
     p.add_argument("--weight-clip-max", type=float, default=3.0)
     p.add_argument("--label-smoothing", type=float, default=0.0)
-    p.add_argument("--oversample", choices=["none", "rare"], default="none")
+    p.add_argument("--oversample", choices=["none", "rare", "defect"], default="defect")
     p.add_argument("--limit-train", type=int, default=0)
     p.add_argument("--lr", type=float, default=1e-4)
     p.add_argument("--epochs", type=int, default=60)
@@ -70,7 +75,9 @@ def main():
     out_dir = args.out_dir or os.path.join("experiments", args.exp)
     os.makedirs(out_dir, exist_ok=True)
 
-    train_ds, val_ds, test_ds, processor = get_datasets(image_size=image_size, aug=args.aug)
+    train_ds, val_ds, test_ds, processor = get_datasets(
+        image_size=image_size, aug=args.aug, defect_crop_prob=args.defect_crop_prob,
+    )
     n_train_base = len(train_ds)
 
     needs_stats = (
@@ -86,8 +93,8 @@ def main():
         print("class weights:", {CLASS_NAMES[i]: round(float(weight[i]), 3) for i in range(NUM_CLASSES)})
 
     indices = list(range(n_train_base))
-    if args.oversample == "rare":
-        indices = build_oversampled_indices(stats)
+    if args.oversample != "none":
+        indices = build_oversampled_indices(stats, mode=args.oversample)
     if args.limit_train > 0:
         indices = indices[:args.limit_train]
     if args.oversample != "none" or args.limit_train > 0:
@@ -143,6 +150,7 @@ def main():
         "dataset": f"{DATASET_NAME}/{DATASET_CONFIG}",
         "image_size": image_size,
         "aug": args.aug,
+        "defect_crop_prob": args.defect_crop_prob,
         "loss": args.loss,
         "focal_gamma": args.focal_gamma,
         "dice_weight": args.dice_weight,
@@ -183,7 +191,15 @@ def main():
             foreground_classes=FOREGROUND_CLASSES,
         ),
         loss_fn=loss_fn,
+        collect_train_metrics=True,
+        num_classes=NUM_CLASSES,
+        ignore_index=IGNORE_INDEX,
     )
+    epoch_callback = EpochMetricsCallback(
+        run_dir=run_dir, test_dataset=test_ds,
+        eval_batch_size=args.eval_batch_size, trainer=trainer,
+    )
+    trainer.add_callback(epoch_callback)
 
     trainer.train()
     log_history = trainer.state.log_history
@@ -214,11 +230,14 @@ def main():
     processor.save_pretrained(model_dir)
     # Não sobrescrever model_dir/config.json: é o config HF (id2label/arquitetura)
     # usado pelo from_pretrained. O config do experimento vai em train_config.json.
-    save_config(os.path.join(model_dir, "train_config.json"), {
-        **config,
-        "best_metric": trainer.state.best_metric,
-        "best_checkpoint": best_ckpt,
-    })
+    with open(os.path.join(model_dir, "train_config.json"), "w", encoding="utf-8") as f:
+        json.dump({
+            **config,
+            "run_dir": run_dir,
+            "timings": epoch_callback.totals,
+            "best_metric": trainer.state.best_metric,
+            "best_checkpoint": best_ckpt,
+        }, f, indent=2)
     print(f"Modelo salvo em {model_dir}")
 
     # Avaliação final na validação (métricas por classe) para comparação das receitas
@@ -231,7 +250,8 @@ def main():
     with open(os.path.join(run_dir, "run_info.json"), "w", encoding="utf-8") as f:
         json.dump(
             {"run_dir": run_dir, "model_dir": model_dir, "exp": args.exp,
-             "config": config, "val_metrics": results["metrics"]},
+             "config": config, "val_metrics": results["metrics"],
+             "timings": epoch_callback.totals},
             f, indent=2,
         )
     print(

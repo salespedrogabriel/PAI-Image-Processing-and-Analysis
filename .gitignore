@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+runs/
+segformer-liaci/
+segformer-liaci-final/
+eval-tmp/
+experiments/
+cache/
+runs_smoke/

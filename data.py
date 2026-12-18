@@ -1,0 +1,303 @@
+# data.py
+import json
+import os
+import random
+
+import numpy as np
+import torch
+from PIL import Image, ImageEnhance, ImageFilter
+from datasets import load_dataset
+from transformers import SegformerForSemanticSegmentation, SegformerImageProcessor
+
+# LIACi/AQUABENCH: 11 classes, 0 = background (nomes do metadata oficial)
+ID2LABEL = {
+    0: "background",
+    1: "sea_chest_grating",
+    2: "paint_peel",
+    3: "over_board_valve",
+    4: "defect",
+    5: "corrosion",
+    6: "propeller",
+    7: "anode",
+    8: "bilge_keel",
+    9: "marine_growth",
+    10: "ship_hull",
+}
+LABEL2ID = {v: k for k, v in ID2LABEL.items()}
+id2label = ID2LABEL
+label2id = LABEL2ID
+
+NUM_CLASSES = len(ID2LABEL)
+BACKGROUND_INDEX = 0
+IGNORE_INDEX = 255
+FOREGROUND_CLASSES = [i for i in ID2LABEL if i != BACKGROUND_INDEX]
+CLASS_NAMES = [ID2LABEL[i] for i in range(NUM_CLASSES)]
+
+# Imagens nativas são 576x1024 (9:16). 384x672 preserva o aspecto (múltiplo de 32).
+NATIVE_IMAGE_SIZE = {"height": 576, "width": 1024}
+IMAGE_SIZE = {"height": 384, "width": 672}
+
+PRETRAINED_MODEL = "nvidia/mit-b0"
+PRETRAINED_CHOICES = [
+    "nvidia/mit-b0",
+    "nvidia/mit-b1",
+    "nvidia/mit-b2",
+    "nvidia/segformer-b0-finetuned-ade-512-512",
+    "nvidia/segformer-b1-finetuned-ade-512-512",
+    "nvidia/segformer-b2-finetuned-ade-512-512",
+]
+DATASET_NAME = "TorbenGl/AQUABENCH"
+DATASET_CONFIG = "liaci"
+
+# Multiplicidade de amostragem para imagens que contêm classes raras
+# (defect, corrosion, over_board_valve, anode, bilge_keel)
+RARE_REPEATS = {4: 3, 5: 2, 3: 2, 7: 2, 8: 2}
+
+
+def parse_image_size(spec):
+    if isinstance(spec, dict):
+        return spec
+    h, w = spec.lower().split("x")
+    return {"height": int(h), "width": int(w)}
+
+
+def _as_pil(x, mode=None):
+    if isinstance(x, Image.Image):
+        img = x
+    else:
+        img = Image.fromarray(np.asarray(x, dtype=np.uint8))
+    if mode is not None and img.mode != mode:
+        img = img.convert(mode)
+    return img
+
+
+def _dihedral(image, mask):
+    """Flips + rotações de 90° (grupo diedral completo, sem interpolação)."""
+    k = random.randint(0, 7)
+    if k >= 4:
+        image = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        mask = mask.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        k -= 4
+    for _ in range(k):
+        image = image.transpose(Image.Transpose.ROTATE_90)
+        mask = mask.transpose(Image.Transpose.ROTATE_90)
+    return image, mask
+
+
+def _random_crop(image, mask, scale_range=(0.75, 1.0)):
+    W, H = image.size
+    s = random.uniform(*scale_range)
+    cw = max(32, int(round(W * s)))
+    ch = max(32, int(round(H * s)))
+    left = random.randint(0, W - cw)
+    top = random.randint(0, H - ch)
+    box = (left, top, left + cw, top + ch)
+    image = image.crop(box)
+    mask = mask.crop(box)
+    if (cw, ch) != (W, H):
+        image = image.resize((W, H), Image.BILINEAR)
+        mask = mask.resize((W, H), Image.NEAREST)
+    return image, mask
+
+
+def _photometric(image, strong=True):
+    image = image.convert("RGB")
+    if strong:
+        if random.random() < 0.8:
+            image = ImageEnhance.Brightness(image).enhance(random.uniform(0.7, 1.3))
+        if random.random() < 0.8:
+            image = ImageEnhance.Contrast(image).enhance(random.uniform(0.7, 1.3))
+        if random.random() < 0.6:
+            image = ImageEnhance.Color(image).enhance(random.uniform(0.6, 1.4))
+        if random.random() < 0.3:
+            gamma = random.uniform(0.7, 1.4)
+            lut = [int(255 * ((i / 255.0) ** gamma)) for i in range(256)] * 3
+            image = image.point(lut)
+        if random.random() < 0.15:
+            image = image.filter(ImageFilter.GaussianBlur(radius=random.uniform(0.5, 1.5)))
+        if random.random() < 0.2:
+            arr = np.asarray(image, dtype=np.float32)
+            noise = np.random.normal(0.0, random.uniform(2.0, 8.0), arr.shape).astype(np.float32)
+            arr = np.clip(arr + noise, 0, 255).astype(np.uint8)
+            image = Image.fromarray(arr)
+    else:
+        if random.random() < 0.5:
+            image = ImageEnhance.Brightness(image).enhance(random.uniform(0.8, 1.2))
+        if random.random() < 0.5:
+            image = ImageEnhance.Contrast(image).enhance(random.uniform(0.8, 1.2))
+        if random.random() < 0.5:
+            image = ImageEnhance.Color(image).enhance(random.uniform(0.8, 1.2))
+    return image
+
+
+def _augment(image, mask, mode="strong"):
+    if mode == "basic":
+        if random.random() < 0.5:
+            image = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            mask = mask.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        if random.random() < 0.5:
+            image = image.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+            mask = mask.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        return _photometric(image, strong=False), mask
+    if mode == "strong":
+        image, mask = _dihedral(image, mask)
+        if random.random() < 0.5:
+            image, mask = _random_crop(image, mask)
+        image = _photometric(image, strong=True)
+        return image, mask
+    return image, mask
+
+
+class SegmentTransform:
+    """Transform batch de imagens/máscaras; classe de topo para ser picklable (DataLoader workers)."""
+
+    def __init__(self, processor, augment="none"):
+        self.processor = processor
+        self.augment = augment
+
+    def __call__(self, example_batch):
+        images = [_as_pil(x, "RGB") for x in example_batch["image"]]
+        masks = [_as_pil(x, "L") for x in example_batch["mask"]]
+        if self.augment != "none":
+            for i in range(len(images)):
+                images[i], masks[i] = _augment(images[i], masks[i], mode=self.augment)
+        # segmentation_maps garante que a máscara é redimensionada junto com a
+        # imagem (nearest), mantendo o alinhamento espacial.
+        inputs = self.processor(images=images, segmentation_maps=masks, return_tensors="pt")
+        inputs["labels"] = inputs["labels"].long()
+        return inputs
+
+
+def _make_transform(processor, augment="none"):
+    return SegmentTransform(processor, augment=augment)
+
+
+def get_processor(model_name=PRETRAINED_MODEL, image_size=IMAGE_SIZE):
+    return SegformerImageProcessor.from_pretrained(
+        model_name,
+        do_reduce_labels=False,  # LIACi já usa 0 como background, não reduzir
+        size=image_size,
+    )
+
+
+def processor_image_size(processor):
+    size = processor.size
+    if hasattr(size, "height") and hasattr(size, "width"):
+        return {"height": int(size.height), "width": int(size.width)}
+    return {"height": int(size["height"]), "width": int(size["width"])}
+
+
+def get_datasets(image_size=IMAGE_SIZE, aug="strong", processor=None):
+    """Carrega o dataset LIACi e aplica transformações"""
+    ds = load_dataset(DATASET_NAME, DATASET_CONFIG)
+    train_ds = ds["train"]
+    val_ds = ds["validation"]
+    test_ds = ds["test"]
+
+    if processor is None:
+        processor = get_processor(image_size=image_size)
+
+    train_ds.set_transform(_make_transform(processor, augment=aug))
+    val_ds.set_transform(_make_transform(processor, augment="none"))
+    test_ds.set_transform(_make_transform(processor, augment="none"))
+
+    return train_ds, val_ds, test_ds, processor
+
+
+def get_model_and_processor(model_name=PRETRAINED_MODEL, image_size=IMAGE_SIZE):
+    """Retorna o modelo SegFormer e o processor"""
+    model = SegformerForSemanticSegmentation.from_pretrained(
+        model_name,
+        num_labels=NUM_CLASSES,
+        id2label=ID2LABEL,
+        label2id=LABEL2ID,
+        ignore_mismatched_sizes=True,
+    )
+    return model, get_processor(model_name=model_name, image_size=image_size)
+
+
+class IndexedDataset(torch.utils.data.Dataset):
+    """Wrapper leve para amostrar/oversamplear subconjuntos de um Dataset HF."""
+
+    def __init__(self, dataset, indices):
+        self.dataset = dataset
+        self.indices = list(indices)
+
+    def __len__(self):
+        return len(self.indices)
+
+    def __getitem__(self, idx):
+        return self.dataset[self.indices[idx]]
+
+
+def get_dataset_stats(split="train", cache_dir="cache"):
+    """Conta pixels e presença por classe em um split (com cache JSON)."""
+    os.makedirs(cache_dir, exist_ok=True)
+    path = os.path.join(cache_dir, f"liaci_{split}_stats.json")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            stats = json.load(f)
+    else:
+        ds = load_dataset(DATASET_NAME, DATASET_CONFIG)[split]
+        pixel_counts = [0] * NUM_CLASSES
+        indices_by_class = {str(c): [] for c in range(NUM_CLASSES)}
+        for i in range(len(ds)):
+            m = np.asarray(ds[i]["mask"])
+            counts = np.bincount(m.ravel(), minlength=NUM_CLASSES)[:NUM_CLASSES]
+            for c in range(NUM_CLASSES):
+                pixel_counts[c] += int(counts[c])
+                if counts[c] > 0:
+                    indices_by_class[str(c)].append(i)
+        total = max(1, sum(pixel_counts))
+        stats = {
+            "split": split,
+            "num_images": len(ds),
+            "pixel_counts": pixel_counts,
+            "frequencies": [c / total for c in pixel_counts],
+            "image_counts": {c: len(v) for c, v in indices_by_class.items()},
+            "indices_by_class": indices_by_class,
+        }
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(stats, f)
+    stats["indices_by_class"] = {
+        int(k): v for k, v in stats["indices_by_class"].items()
+    }
+    return stats
+
+
+def get_class_weights(stats=None, power=0.5, clip=(0.2, 3.0)):
+    """Pesos de classe ∝ (1/frequência)^power, normalizados e limitados (clip)."""
+    if stats is None:
+        stats = get_dataset_stats("train")
+    freq = np.maximum(np.asarray(stats["frequencies"], dtype=np.float64), 1e-12)
+    w = np.power(1.0 / freq, power)
+    w = w / w.mean()
+    w = np.clip(w, clip[0], clip[1])
+    w = w / w.mean()
+    return torch.tensor(w, dtype=torch.float32)
+
+
+def build_oversampled_indices(stats=None, repeats=None):
+    """Lista de índices do treino com repetição das imagens que contêm classes raras."""
+    if stats is None:
+        stats = get_dataset_stats("train")
+    repeats = RARE_REPEATS if repeats is None else repeats
+    n = int(stats["num_images"])
+    mult = np.ones(n, dtype=np.int64)
+    for cls, rep in repeats.items():
+        for idx in stats["indices_by_class"].get(int(cls), []):
+            mult[idx] = max(mult[idx], int(rep))
+    indices = []
+    for i in range(n):
+        indices.extend([i] * int(mult[i]))
+    return indices
+
+
+def load_saved_processor(model_dir, fallback_model=PRETRAINED_MODEL, image_size=None):
+    kwargs = {"do_reduce_labels": False}
+    if image_size is not None:
+        kwargs["size"] = image_size
+    try:
+        return SegformerImageProcessor.from_pretrained(model_dir, **kwargs)
+    except Exception:
+        return get_processor(fallback_model, image_size or IMAGE_SIZE)

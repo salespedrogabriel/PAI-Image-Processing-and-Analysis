@@ -104,8 +104,9 @@ benchmark (Globisch \& Oehmcke, 2026). O conjunto contém 1.233 imagens de trein
 validação e 191 de teste, originalmente em 576$\times$1024 pixels, com 11 classes
 (\cl{background} = 0 e dez classes de primeiro plano). A máscara é um mapa de índices de
 classe; a métrica oficial do benchmark é o \textbf{mIoU sobre as classes de primeiro plano},
-excluindo \cl{background}. O suporte de teste total é de aproximadamente 114,4 milhões de
-pixels.
+excluindo \cl{background}. O suporte de teste total é de 49.287.168 pixels na resolução de
+trabalho de 384$\times$672 (191 imagens; 112.656.384 pixels na resolução nativa de
+576$\times$1024).
 
 A Tabela~\ref{tab:dataset} e a Figura~\ref{fig:distribuicao} resumem a distribuição de
 classes. O desbalanceamento é extremo: \cl{ship\_\allowbreak{}hull} ocupa 46,15\% dos pixels de treino,
@@ -114,10 +115,38 @@ Ainda mais crítico, \cl{defect} aparece em somente 52 imagens de treino, 6 de v
 7 de teste; \cl{corrosion} aparece em 139, 15 e 23 imagens, respectivamente. Essa baixa
 frequência limita a estabilidade estatística das métricas dessas classes.
 
+\textbf{Verificação da base e dos splits.} O carregamento usa exatamente o subset
+\cl{liaci} oficial (\texttt{TorbenGl/AQUABENCH}) e os tamanhos dos splits conferem com os
+metadados do benchmark (\texttt{\_metadata/liaci.json}: 1.233 de treino, 137 de validação
+e 191 de teste; 11 classes; \cl{id2label} idêntico ao usado no código). O AQUABENCH
+documenta que, para o LIACi, o teste é o split de teste oficial e a validação é um
+\emph{holdout} estratificado de 10\% retirado do treino (seed 42), o que explica os 137
+exemplos de validação. O dataset original LIACi (Waszak et al., 2023) possui 1.893 imagens
+anotadas; o subset redistribuído pelo AQUABENCH contém 1.561 imagens padronizadas em
+576$\times$1024 (o cartão do benchmark não detalha quais 332 imagens do original ficaram
+de fora, mas todos os splits usados aqui conferem exatamente com os metadados oficiais do
+AQUABENCH). Auditorias realizadas diretamente
+nos dados confirmaram: (i) todas as 1.561 imagens são RGB 576$\times$1024 e todas as
+máscaras são \cl{L} 576$\times$1024; (ii) nenhuma máscara possui valores fora de 0--10
+(sem \cl{ignore\_index}); (iii) não há imagens vazias de primeiro plano no treino nem na
+validação e há apenas uma imagem totalmente \cl{background} no teste (índice 26) e duas de
+classe única (índices 26 e 151); (iv) a proporção de imagens com cada classe é semelhante
+entre treino, validação e teste (por exemplo, \cl{defect} em 4,2\%, 4,4\% e 3,7\% das
+imagens; \cl{corrosion} em 11,3\%, 10,9\% e 12,0\%), coerente com a estratificação
+documentada; (v) não foram encontradas cópias exatas ou quase duplicatas entre splits
+(distância RMSE em miniatura $\le 0{,}02$ em 0/137 imagens de validação contra o treino e
+em 2/191 imagens de teste contra o treino), descartando vazamento relevante de quadros
+consecutivos de vídeo; e (vi) a inspeção visual de sobreposições mostrou alinhamento
+correto entre imagem e máscara nas classes raras. A distribuição de brilho/contraste é
+estável entre os splits. A revisão do dataset no Hugging Face mudou apenas o split do
+DeepFish em 23/12/2026; os arquivos do LIACi permaneceram idênticos desde setembro de
+2026, de modo que todos os experimentos deste relatório usaram os mesmos dados.
+
 \begin{table}[H]
 \centering
 \caption{Distribuição das classes no LIACi/AQUABENCH: frequência de pixels no treino,
-número de imagens contendo cada classe por split e pixels no teste.}
+número de imagens contendo cada classe por split e pixels no teste na resolução de trabalho
+(384$\times$672).}
 \label{tab:dataset}
 \footnotesize
 \setlength{\tabcolsep}{4pt}
@@ -137,7 +166,7 @@ Classe & Freq.\ pixels (treino) & Imgs treino & Imgs val & Imgs teste & Pixels t
 \cl{marine\_\allowbreak{}growth}     & 9,332\% & 532 & 52 & 80 & 3.920.305 \\
 \cl{ship\_\allowbreak{}hull}         & 46,149\% & 1070 & 118 & 163 & 22.406.582 \\
 \midrule
-Total                   & 100,00\% & 1233 & 137 & 191 & 114.412.999 \\
+Total                   & 100,00\% & 1233 & 137 & 191 & 49.287.168 \\
 \bottomrule
 \end{tabular}
 \end{table}

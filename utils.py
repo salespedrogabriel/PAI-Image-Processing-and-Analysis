@@ -49,9 +49,9 @@ def format_ptbr_percent(value, decimals=2):
 
 EPOCH_METRICS_FIELDS = [
     "epoch", "train_loss",
-    "train_accuracy", "train_precision", "train_recall", "train_f1",
-    "val_accuracy", "val_precision", "val_recall", "val_f1",
-    "test_accuracy", "test_precision", "test_recall", "test_f1",
+    "train_pixel_accuracy", "train_precision", "train_recall", "train_f1",
+    "val_pixel_accuracy", "val_precision", "val_recall", "val_f1",
+    "test_pixel_accuracy", "test_precision", "test_recall", "test_f1",
     "train_time_s", "val_time_s", "test_time_s", "epoch_time_s",
 ]
 

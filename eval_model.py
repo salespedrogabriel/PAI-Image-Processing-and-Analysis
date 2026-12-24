@@ -5,16 +5,18 @@ import json
 import os
 
 from data import IGNORE_INDEX, NUM_CLASSES, get_datasets, parse_image_size, processor_image_size
-from evaluation import evaluate_and_save, load_trained_model, save_evaluation
+from evaluation import evaluate_and_save, load_trained_model, resolve_sample_seed, save_evaluation
 from utils import make_run_dir
 
 FALLBACK_MODEL_DIR = "./segformer-liaci-final"
 
 
 def find_latest_model_dir(experiments_dir="experiments"):
-    """Modelo mais recente em experiments/<exp>/model (fallback: ./segformer-liaci-final)."""
+    """Modelo mais recente em experiments/**/model (fallback: ./segformer-liaci-final)."""
     candidates = []
-    for cfg in glob.glob(os.path.join(experiments_dir, "*", "model", "config.json")):
+    for cfg in glob.glob(
+        os.path.join(experiments_dir, "**", "model", "config.json"), recursive=True
+    ):
         d = os.path.dirname(cfg)
         mtime = os.path.getmtime(cfg)
         for weights in ("model.safetensors", "model.pt"):
@@ -64,11 +66,36 @@ def parse_args():
     p.add_argument("--tta", choices=["none", "hflip", "hvflip"], default="hflip")
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--samples", type=int, default=5)
+    p.add_argument(
+        "--samples-mode", choices=["best_worst", "random", "mixed"], default="mixed",
+        help="como escolher as figuras de amostra: melhores/piores, aleatórias ou mistura",
+    )
+    p.add_argument(
+        "--samples-seed", type=int, default=None,
+        help="seed para amostras random/mixed (default: seed novo por avaliação)",
+    )
     p.add_argument("--run-base", type=str, default="runs")
     p.add_argument("--name", type=str, default=None)
     p.add_argument("--out-dir", type=str, default=None)
     p.add_argument("--image-size", type=str, default=None)
+    p.add_argument(
+        "--class-bias", type=str, default=None,
+        help="JSON com bias aditivo por classe nos logits (gerado por calibrate_bias.py)",
+    )
     return p.parse_args()
+
+
+def load_class_bias(path):
+    if not path:
+        return None
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    bias = data.get("bias") if isinstance(data, dict) else data
+    if not isinstance(bias, (list, tuple)) or len(bias) != NUM_CLASSES:
+        raise ValueError(
+            f"class-bias invalido em {path}: esperada lista com {NUM_CLASSES} valores"
+        )
+    return [float(x) for x in bias]
 
 
 def main():
@@ -89,6 +116,10 @@ def main():
     else:
         run_dir = make_run_dir(base=args.run_base, prefix=args.name)
 
+    samples_seed = (
+        resolve_sample_seed(args.samples_mode, args.samples_seed)
+        if args.samples > 0 else args.samples_seed
+    )
     config = {
         "exp": args.name or (os.path.basename(args.out_dir) if args.out_dir else "eval"),
         "model_dir": args.model_dir,
@@ -98,10 +129,18 @@ def main():
         "num_samples": len(ds),
         "num_classes": NUM_CLASSES,
         "ignore_index": IGNORE_INDEX,
+        "samples_mode": args.samples_mode,
+        "samples_seed": samples_seed,
     }
+    class_bias = load_class_bias(args.class_bias)
+    if class_bias is not None:
+        config["class_bias"] = class_bias
+        config["class_bias_source"] = args.class_bias
     results, _summary = evaluate_and_save(
         model, ds, processor, run_dir, config=config, tta=args.tta,
         batch_size=args.batch_size, save_samples=args.samples,
+        class_bias=class_bias, sample_mode=args.samples_mode,
+        sample_seed=samples_seed,
     )
     print(f"Resultados salvos em {run_dir}")
 
@@ -114,6 +153,7 @@ def main():
                 linked_dir, results,
                 config={**config, "run_dir": run_dir, "train_run_dir": train_run_dir},
                 dataset=ds, processor=processor, save_samples=args.samples,
+                sample_mode=args.samples_mode, sample_seed=samples_seed,
             )
             print(f"Resultados também salvos na pasta do treino: {linked_dir}")
 

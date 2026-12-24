@@ -76,22 +76,45 @@ resolução e convenção de fundo padronizados:
 
 Cada execução salva em `runs/<exp>_<timestamp>/`: `config.json`, logs de treino/validação
 (CSV), curva de mIoU, matriz de confusão absoluta e normalizada (CSV/PNG), métricas por
-classe (CSV), `summary.json` e figuras de amostras (melhores/piores). `compare_runs.py`
+classe (CSV), `summary.json` e figuras de amostras. `compare_runs.py`
 consolida os experimentos.
+
+* **Uso das amostras**: no treino, o `Trainer` usa `RandomSampler` (embaralha todas as
+  amostras do índice, inclusive as repetidas pelo oversampling, a cada época; `seed`
+  controla a ordem) e `dataloader_drop_last=False`, então todas são vistas por época.
+  Validação e teste são avaliados inteiros com `shuffle=False` (a ordem é fixa, mas
+  nenhuma imagem é descartada; `num_samples` no `config.json` confere com o split).
+  As figuras em `samples/` são apenas uma seleção ilustrativa: `--samples-mode
+  best_worst` escolhe as piores/melhores por IoU foreground, `random` escolhe
+  aleatoriamente sem reposição e `mixed` (default) pega 1 pior + 1 melhor + o restante
+  aleatório sem repetição; `--samples-seed` fixa a semente (se omitida, um seed novo é
+  gerado por avaliação e registrado). O arquivo `samples/samples.json` grava os índices,
+  o motivo e o seed, e figuras `sample_*.png` antigas são removidas antes de salvar
+  (evitando acúmulo nas pastas `test/` e `val_eval/` de um treino reutilizadas por
+  vários `eval_model.py`).
 
 * `per_class_metrics.csv` é gravado em formato pt-BR para leitura direta no Excel:
   delimitador `;`, decimal `,`, métricas em 0–1 com 4 casas (`0,8455`) e `support`
   inteiro. O `summary.json` continua numérico para scripts/comparações.
-* `epoch_metrics.csv` registra por época: `epoch`, `train_loss`, `train_accuracy`,
-  `train_precision`, `train_recall`, `train_f1`, `val_accuracy`, `val_precision`,
-  `val_recall`, `val_f1`, `test_accuracy`, `test_precision`, `test_recall`, `test_f1`,
+* `epoch_metrics.csv` registra por época: `epoch`, `train_loss`,
+  `train_pixel_accuracy`, `train_precision`, `train_recall`, `train_f1`,
+  `val_pixel_accuracy`, `val_precision`, `val_recall`, `val_f1`,
+  `test_pixel_accuracy`, `test_precision`, `test_recall`, `test_f1`,
   `train_time_s`, `val_time_s`, `test_time_s`, `epoch_time_s`, com uma linha final
   `TOTAL` somando os tempos. As métricas de treino são coletadas online durante o loop
   (sem passada extra), as de validação vêm do `compute_metrics` do Trainer e as de teste
-  de uma avaliação do split de teste ao fim de cada época, sem TTA (acrescenta ~20 s por
-  época). Acurácias de pixel em porcentagem (`77,25%`), precision/recall/F1 como média
-  macro sobre todas as classes presentes (`0,8455`) e tempos em segundos (`123,45`).
+  de uma avaliação do split de teste ao fim de cada época, sem TTA. As colunas
+  `*_pixel_accuracy` são a fração de pixels corretos (porcentagem, ex.: `77,25%`);
+  `*_precision`, `*_recall` e `*_f1` são médias macro sobre as classes presentes
+  (`0,8455`); tempos em segundos (`123,45`). No `summary.json`, `pixel_accuracy` é a
+  acurácia de pixel e `mean_accuracy` (= `macro_recall`) é a média de recall por classe.
+  Atenção: as métricas de treino são calculadas sobre batches **aumentados e
+  oversampleados** (crops de defect, rotações/affine, bordas ignoradas), então a macro
+  recall de treino fica inflada e não deve ser comparada diretamente com validação/teste.
   Os totais também ficam em `run_info.json` e no config do modelo (`timings`).
+  `--clean-train-eval N` avalia ao final o melhor checkpoint em `N` imagens do treino
+  sem augmentação, salvando em `runs/.../train_eval/` para medir overfitting de forma
+  honesta.
 * O `eval_model.py` mantém a pasta própria da execução e também copia os resultados para
   a pasta do treino que gerou o modelo (`runs/<treino>/test/`, ou
   `runs/<treino>/val_eval/` para `--split val`). O `summary.json` registra o tempo total
@@ -179,9 +202,108 @@ accuracy 0,810**. Destaques: `corrosion` 0,042 → **0,238** (recall 0,47),
 `anode` 0,390 → 0,434, `marine_growth` 0,464 → 0,505, `over_board_valve` 0,644 → 0,531;
 `defect` permaneceu 0.000 (classe mais rara).
 
-Próximos experimentos: comparação de losses (focal/CE+Dice), oversampling de classes
-raras, resolução nativa 576×1024, B1/B2 e baselines CNN (U-Net MobileNetV2 /
-DeepLabV3+).
+### Receita v2 (run `segformer_2026-12-21_09-36-34`) e diagnóstico
+
+Configuração: SegFormer B0 ADE-512, 384×672, `aug=strong_v2`, `defect_crop_prob=0.5`,
+`oversample=defect`, weighted CE, cosine lr 1e-4, 60 épocas, batch 2 × grad_accum 8
+(efetivo 16), `weight_decay=0.01`, fp16. Melhor validação: época 49, **mIoU fg 0,5270**
+(mIoU total 0,5495, pixel acc 84,5%, macro F1 0,6851). Teste com TTA hflip (run
+`2026-12-21_17-12-27`): **mIoU fg 0,4905 | mIoU total 0,5133 | pixel acc 81,5% |
+macro P 0,642 / R 0,704 / F1 0,657**.
+
+Principais confusões no teste (linhas = real):
+- `defect`: IoU 0,188, recall 26,2%, precision 39,7%; 47,0% vira `propeller`, 17,6%
+  `sea_chest_grating` (classe com 0,04% dos pixels de teste e 52 imagens no treino).
+- `corrosion`: IoU 0,312, recall 40,0%, precision 58,6%; 31,7% vira `marine_growth`,
+  10,8% `paint_peel`, 10,4% `ship_hull`.
+- `paint_peel`: IoU 0,340, recall 57,9%, precision 45,1%; 19,5% vira `ship_hull`,
+  6,5% `marine_growth`.
+- `over_board_valve` (R 93,9% / P 54,6%) e `anode` (R 79,9% / P 41,8%) estão
+  super-preditos; `ship_hull` é o principal destino de falsos positivos e erros.
+- `marine_growth`: recall 55,1%, precision 71,0%; 16,6% vira `propeller`.
+
+Interpretação das métricas: `pixel_accuracy` (81,5%) é dominada pelas 5 classes que
+somam 92,8% dos pixels (`ship_hull` 45,5%, `background` 23,2%, `propeller` 8,5%,
+`marine_growth` 8,0%, `sea_chest_grating` 7,7%), enquanto precision/recall/F1 são médias
+macro sobre 11 classes (com peso igual para `defect` e `ship_hull`). A proximidade entre
+pixel accuracy e macro recall no treino vem do oversampling/crops de `defect` e das
+augmentações, que inflam a macro recall online; validação e teste são a referência.
+
+Regularização e otimização:
+- Já há regularização: `weight_decay=0.01` no AdamW é weight decay desacoplado (efeito
+  L2), além de `drop_path_rate=0.1` e `classifier_dropout_prob=0.1`. Dropout de
+  hidden/attention pode ser testado leve (ex.: 0.05) via `--hidden-dropout` /
+  `--attention-dropout`. L1 não é recomendado para SegFormer (exigiria penalidade
+  customizada e tende a prejudicar representações); prefira ajustar weight decay ou
+  augmentação. O gargalo atual é subajuste em classes raras, não overfitting clássico.
+- LR: a cosine+warmup funcionou e o melhor checkpoint ocorreu no fim da curva (LR já
+  baixo). LR constante `1e-4` tende a oscilar; se testar constante, use `3e-5–5e-5` com
+  warmup (`--scheduler constant_with_warmup --warmup-ratio 0.05`) e seleção por melhor
+  validação. Alternativa: `--scheduler cosine_with_min_lr --min-lr-ratio 0.05` para não
+  levar o LR a zero.
+- Batch: SegFormer usa LayerNorm (não BatchNorm), então batch pequeno não degrada
+  estatísticas. `--batch-size 4 --grad-accum 4` mantém o efetivo 16 e tende a melhorar
+  throughput; efetivo 32 (`4 × 8`) é possível com ajuste de LR/épocas.
+- AdamW (`adamw_torch`) já é adequado; manter.
+
+Novas opções implementadas:
+- `calibrate_bias.py`: ajusta bias aditivo por classe nos logits em validação
+  (coordinate ascent maximizando mIoU foreground), com holdout opcional para checar
+  generalização; gera `class_bias.json` para `eval_model.py --class-bias`.
+- `--focused-crop-classes defect,corrosion,paint_peel` e `--focused-crop-prob`: crop
+  focado em múltiplas classes raras (`--defect-crop-prob` continua aceito).
+- `--aug strong_v3`: jitter fotométrico mais fraco e sem hue (preserva cor/textura para
+  distinguir `corrosion` de `marine_growth`).
+- `--loss weighted_focal_dice` e `--class-weights defect=3.5,corrosion=2.2,...` para
+  ajustar pesos sem mudar código; `--oversample-repeats` para repetições customizadas.
+- `--val-tta`, `--clean-train-eval`, `--scheduler constant/constant_with_warmup/
+  cosine_with_min_lr`, `--min-lr-ratio` e flags de dropout.
+- Colunas do `epoch_metrics.csv` renomeadas para `*_pixel_accuracy`.
+
+Roteiro sugerido (selecionar sempre por validação; testar só ao final):
+1. Sem retreinar: comparar `eval_model.py --split val --tta none|hflip|hvflip` e
+   `--image-size 576x1024`; rodar `calibrate_bias.py --holdout 0.25` e aplicar
+   `--class-bias` no teste apenas se o holdout melhorar.
+2. Retreino A (loss/pesos): `--loss weighted_ce_dice --dice-weight 0.5
+   --class-weights defect=3.5,corrosion=2.2,marine_growth=0.55,over_board_valve=1.1,anode=1.0,bilge_keel=0.7
+   --max-grad-norm 2.0`. Reduzir pesos de valve/anode/bilge_keel (super-preditos) e
+   aumentar defect/corrosion/marine_growth (sub-recall).
+3. Retreino B (dados): melhor de A + `--aug strong_v3 --focused-crop-classes
+   defect,corrosion,paint_peel --focused-crop-prob 0.5` e repetições extras de imagens
+   com corrosion via `--oversample-repeats defect=6,corrosion=3,paint_peel=2`.
+4. Retreino C (capacidade/resolução): B1 ADE-512 em 384×672 ou B0 em 512×896/576×1024
+   (batch 1 × grad_accum 16 e/ou `--grad-checkpointing` se faltar VRAM na GPU de 8 GB),
+   avaliando na resolução correspondente.
+5. Calibrar bias no melhor checkpoint validado e reportar val/teste.
+
+Exemplos de comandos:
+```powershell
+# Calibração de viés em validação (com holdout interno)
+python calibrate_bias.py --model-dir experiments/segformer/model --split val --tta hflip --holdout 0.25
+
+# Avaliação com bias calibrado
+python eval_model.py --split test --tta hflip --class-bias runs/calib_<timestamp>/class_bias.json
+
+# Avaliação em resolução maior sem retreinar
+python eval_model.py --split val --tta hflip --image-size 576x1024
+
+# Retreino com loss combinada e pesos ajustados
+python train.py --exp e_v3_ce_dice --loss weighted_ce_dice --dice-weight 0.5 --class-weights "defect=3.5,corrosion=2.2,marine_growth=0.55,over_board_valve=1.1,anode=1.0,bilge_keel=0.7" --max-grad-norm 2.0 --val-tta hflip --clean-train-eval 200
+```
+
+Próximos experimentos possíveis: focal ponderado (`weighted_focal_dice`), label
+smoothing 0.05, EMA/SWA de checkpoints, copy-paste de patches de classes raras,
+Lovász-Softmax, baselines CNN (U-Net MobileNetV2 / DeepLabV3+).
+
+## Relatório LaTeX
+
+O documento consolidado do projeto (metodologia, implementação, resultados por receita,
+rodada de 5 seeds, análise de confusões e roteiro das próximas rodadas) está em
+[`relatorio/relatorio.tex`](relatorio/relatorio.tex), com o PDF compilado em
+[`relatorio/relatorio.pdf`](relatorio/relatorio.pdf) e as figuras em
+`relatorio/figuras/` (regeneráveis com `python relatorio/gerar_figuras.py`). Para compilar
+no Overleaf, envie a pasta `relatorio/` completa (`relatorio.tex` + `figuras/`) ou copie o
+conteúdo do `.tex` e faça upload das figuras.
 
 ## Referências
 

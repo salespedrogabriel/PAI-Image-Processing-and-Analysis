@@ -106,6 +106,10 @@ def build_loss(
             ce = weighted_ce(logits, labels, weight, ignore_index, label_smoothing)
             dice = dice_loss(logits, labels, num_classes, ignore_index)
             return ce + dice_weight * dice
+        if name == "weighted_focal_dice":
+            fl = focal_loss(logits, labels, weight, gamma, ignore_index)
+            dice = dice_loss(logits, labels, num_classes, ignore_index)
+            return fl + dice_weight * dice
         raise ValueError(f"loss desconhecida: {name}")
 
     return loss_fn

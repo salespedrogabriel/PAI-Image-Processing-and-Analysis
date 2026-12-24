@@ -1,4 +1,5 @@
 # evaluation.py
+import glob
 import json
 import os
 import time
@@ -88,19 +89,35 @@ def forward_logits(model, pixel_values):
     return out.logits if hasattr(out, "logits") else out
 
 
-def predict_logits(model, pixel_values, tta="none"):
+def _to_class_bias(class_bias, logits):
+    if class_bias is None:
+        return None
+    bias = class_bias if torch.is_tensor(class_bias) else torch.tensor(class_bias)
+    bias = bias.to(device=logits.device, dtype=logits.dtype).flatten()
+    if bias.numel() != logits.shape[1]:
+        raise ValueError(
+            f"class_bias com {bias.numel()} classes, esperado {logits.shape[1]}"
+        )
+    return bias.view(1, -1, 1, 1)
+
+
+def predict_logits(model, pixel_values, tta="none", class_bias=None):
     outputs = [forward_logits(model, pixel_values)]
     if tta in ("hflip", "hvflip"):
         outputs.append(forward_logits(model, torch.flip(pixel_values, dims=[3])).flip(dims=[3]))
     if tta == "hvflip":
         outputs.append(forward_logits(model, torch.flip(pixel_values, dims=[2])).flip(dims=[2]))
         outputs.append(forward_logits(model, torch.flip(pixel_values, dims=[2, 3])).flip(dims=[2, 3]))
-    if len(outputs) == 1:
-        return outputs[0]
-    return sum(outputs) / len(outputs)
+    logits = outputs[0] if len(outputs) == 1 else sum(outputs) / len(outputs)
+    bias = _to_class_bias(class_bias, logits)
+    if bias is not None:
+        logits = logits + bias
+    return logits
 
 
-def evaluate_dataset(model, dataset, tta="none", batch_size=4, device=None, num_workers=0):
+def evaluate_dataset(
+    model, dataset, tta="none", batch_size=4, device=None, num_workers=0, class_bias=None,
+):
     """Inferência em um split (val/test); retorna métricas, matriz e predições."""
     eval_start = time.perf_counter()
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -111,7 +128,7 @@ def evaluate_dataset(model, dataset, tta="none", batch_size=4, device=None, num_
     with torch.no_grad():
         for batch in loader:
             pv = batch["pixel_values"].to(device)
-            logits = predict_logits(model, pv, tta=tta)
+            logits = predict_logits(model, pv, tta=tta, class_bias=class_bias)
             all_logits.append(logits.float().cpu())
             all_labels.append(batch["labels"].cpu().numpy())
     logits = torch.cat(all_logits, dim=0)
@@ -175,21 +192,78 @@ def print_metrics_table(results):
         print(f"tempo de avaliação: {format_duration(m['eval_time_s'])}")
 
 
-def save_sample_figures(results, dataset, processor, out_dir, k=5):
+def resolve_sample_seed(mode, seed=None):
+    if mode in ("random", "mixed") and seed is None:
+        return int(np.random.SeedSequence().entropy % (2**32))
+    return seed
+
+
+def _select_sample_indices(per_image_iou, k, mode="mixed", seed=None):
+    n_total = len(per_image_iou)
+    k = max(0, min(int(k), n_total))
+    if k == 0:
+        return [], seed
+    order = np.argsort(np.asarray(per_image_iou), kind="stable")
+    selected = []
+    used = set()
+    rng_seed = resolve_sample_seed(mode, seed)
+    rng = np.random.default_rng(int(rng_seed)) if mode in ("random", "mixed") else None
+
+    if mode == "best_worst":
+        n_worst = max(1, (k + 1) // 2)
+        n_best = k - n_worst
+        for i in order[:n_worst]:
+            idx = int(i)
+            if idx not in used:
+                selected.append((idx, "worst"))
+                used.add(idx)
+        if n_best:
+            for i in order[n_total - n_best:]:
+                idx = int(i)
+                if idx not in used:
+                    selected.append((idx, "best"))
+                    used.add(idx)
+    elif mode == "random":
+        for i in rng.choice(n_total, size=k, replace=False):
+            selected.append((int(i), "random"))
+    elif mode == "mixed":
+        worst_idx = int(order[0])
+        selected.append((worst_idx, "worst"))
+        used.add(worst_idx)
+        if k >= 2:
+            best_idx = int(order[-1])
+            if best_idx not in used:
+                selected.append((best_idx, "best"))
+                used.add(best_idx)
+        remaining = [i for i in range(n_total) if i not in used]
+        n_rand = max(0, k - len(selected))
+        if n_rand and remaining:
+            chosen = rng.choice(np.asarray(remaining), size=min(n_rand, len(remaining)), replace=False)
+            for i in chosen:
+                selected.append((int(i), "random"))
+    else:
+        raise ValueError(f"samples mode inválido: {mode!r}")
+    return selected[:k], rng_seed
+
+
+def save_sample_figures(results, dataset, processor, out_dir, k=5, mode="mixed", seed=None):
     samples_dir = os.path.join(out_dir, "samples")
     os.makedirs(samples_dir, exist_ok=True)
-    per_image_iou = np.asarray(results["per_image_iou"])
-    order = np.argsort(per_image_iou)
-    n_worst = max(1, (k + 1) // 2)
-    n_best = max(0, k - n_worst)
-    selected = list(order[:n_worst]) + list(order[len(order) - n_best:]) if n_best else list(order[:n_worst])
-    selected = list(dict.fromkeys(int(i) for i in selected))
+    # Remove figuras de avaliações anteriores no mesmo diretório (ex.: pasta
+    # "test" de um treino reutilizada por vários eval_model).
+    for path in glob.glob(os.path.join(samples_dir, "sample_*.png")):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
+    per_image_iou = np.asarray(results["per_image_iou"])
+    selected, used_seed = _select_sample_indices(per_image_iou, k, mode=mode, seed=seed)
     mean = np.array(processor.image_mean, dtype=np.float32).reshape(1, 1, 3)
     std = np.array(processor.image_std, dtype=np.float32).reshape(1, 1, 3)
     vmax = NUM_CLASSES - 1
-
-    for i in selected:
+    sample_info = []
+    for i, reason in selected:
         sample = dataset[i]
         pixel_values = sample["pixel_values"]
         img = np.clip(pixel_values.permute(1, 2, 0).numpy() * std + mean, 0.0, 1.0)
@@ -203,14 +277,33 @@ def save_sample_figures(results, dataset, processor, out_dir, k=5):
         axes[2].imshow(results["preds"][i], cmap="tab20", vmin=0, vmax=vmax)
         axes[2].set_title(f"Predição (IoU fg = {per_image_iou[i]:.2f})")
         axes[2].axis("off")
+        filename = f"sample_{i}_iou_{per_image_iou[i]:.2f}.png"
         plt.tight_layout()
-        plt.savefig(
-            os.path.join(samples_dir, f"sample_{i}_iou_{per_image_iou[i]:.2f}.png"), dpi=150
-        )
+        plt.savefig(os.path.join(samples_dir, filename), dpi=150)
         plt.close()
+        sample_info.append({
+            "index": int(i),
+            "reason": reason,
+            "per_image_iou_foreground": float(per_image_iou[i]),
+            "file": filename,
+        })
+    metadata = {
+        "mode": mode,
+        "requested_k": int(k),
+        "selected_k": len(sample_info),
+        "n_total": int(len(per_image_iou)),
+        "seed": used_seed,
+        "selected": sample_info,
+    }
+    with open(os.path.join(samples_dir, "samples.json"), "w", encoding="utf-8") as f:
+        json.dump(metadata, f, indent=2, ensure_ascii=False)
+    return metadata
 
 
-def save_evaluation(out_dir, results, config=None, dataset=None, processor=None, save_samples=0):
+def save_evaluation(
+    out_dir, results, config=None, dataset=None, processor=None, save_samples=0,
+    sample_mode="mixed", sample_seed=None,
+):
     os.makedirs(out_dir, exist_ok=True)
     if config is not None:
         save_config(out_dir, config)
@@ -219,6 +312,12 @@ def save_evaluation(out_dir, results, config=None, dataset=None, processor=None,
         out_dir, results["precision"], results["recall"], results["f1"],
         results["ious"], results["support"], class_names=CLASS_NAMES,
     )
+    samples_meta = None
+    if save_samples and dataset is not None and processor is not None:
+        samples_meta = save_sample_figures(
+            results, dataset, processor, out_dir, k=save_samples,
+            mode=sample_mode, seed=sample_seed,
+        )
     summary = {
         **(config or {}),
         "metrics": results["metrics"],
@@ -233,21 +332,26 @@ def save_evaluation(out_dir, results, config=None, dataset=None, processor=None,
             for i in range(NUM_CLASSES)
         },
     }
+    if samples_meta is not None:
+        summary["samples"] = samples_meta
     with open(os.path.join(out_dir, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2, ensure_ascii=False)
-    if save_samples and dataset is not None and processor is not None:
-        save_sample_figures(results, dataset, processor, out_dir, k=save_samples)
     return summary
 
 
 def evaluate_and_save(
     model, dataset, processor, out_dir, config=None, tta="none",
-    batch_size=4, save_samples=0, device=None, verbose=True,
+    batch_size=4, save_samples=0, device=None, verbose=True, class_bias=None,
+    sample_mode="mixed", sample_seed=None,
 ):
-    results = evaluate_dataset(model, dataset, tta=tta, batch_size=batch_size, device=device)
+    results = evaluate_dataset(
+        model, dataset, tta=tta, batch_size=batch_size, device=device,
+        class_bias=class_bias,
+    )
     summary = save_evaluation(
         out_dir, results, config=config, dataset=dataset,
         processor=processor, save_samples=save_samples,
+        sample_mode=sample_mode, sample_seed=sample_seed,
     )
     if verbose:
         print_metrics_table(results)

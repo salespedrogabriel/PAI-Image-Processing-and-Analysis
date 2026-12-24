@@ -10,11 +10,11 @@ from utils import format_duration, macro_prf_from_cm, save_epoch_metrics
 
 def _train_metrics_from_cm(cm, loss):
     total = cm.sum()
-    accuracy = float(np.trace(cm) / total) if total > 0 else 0.0
+    pixel_accuracy = float(np.trace(cm) / total) if total > 0 else 0.0
     precision, recall, f1 = macro_prf_from_cm(cm)
     return {
         "train_loss": loss,
-        "train_accuracy": accuracy,
+        "train_pixel_accuracy": pixel_accuracy,
         "train_precision": precision,
         "train_recall": recall,
         "train_f1": f1,
@@ -93,7 +93,7 @@ class EpochMetricsCallback(TrainerCallback):
         if not eval_entry and metrics:
             eval_entry = metrics
         row.update({
-            "val_accuracy": eval_entry.get("eval_pixel_accuracy"),
+            "val_pixel_accuracy": eval_entry.get("eval_pixel_accuracy"),
             "val_precision": eval_entry.get("eval_macro_precision"),
             "val_recall": eval_entry.get("eval_macro_recall"),
             "val_f1": eval_entry.get("eval_macro_f1"),
@@ -113,7 +113,7 @@ class EpochMetricsCallback(TrainerCallback):
             test_time = time.perf_counter() - test_start
             tm = test_results["metrics"]
             row.update({
-                "test_accuracy": tm.get("pixel_accuracy"),
+                "test_pixel_accuracy": tm.get("pixel_accuracy"),
                 "test_precision": tm.get("macro_precision"),
                 "test_recall": tm.get("macro_recall"),
                 "test_f1": tm.get("macro_f1"),
@@ -133,8 +133,10 @@ class EpochMetricsCallback(TrainerCallback):
         save_epoch_metrics(self.run_dir, self.rows)
         print(
             f"[epoch {epoch}] train loss={row.get('train_loss')} "
-            f"acc={row.get('train_accuracy')} | val acc={row.get('val_accuracy')} "
-            f"| test acc={row.get('test_accuracy')} | "
+            f"pixel_acc={row.get('train_pixel_accuracy')} | "
+            f"val pixel_acc={row.get('val_pixel_accuracy')} "
+            f"macro_f1={row.get('val_f1')} | "
+            f"test pixel_acc={row.get('test_pixel_accuracy')} | "
             f"tempo={format_duration(epoch_time)} "
             f"(treino {format_duration(self._train_time)}, "
             f"val {format_duration(val_time)}, teste {format_duration(test_time)})"

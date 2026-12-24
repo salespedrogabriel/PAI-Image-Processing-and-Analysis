@@ -58,12 +58,45 @@ DATASET_CONFIG = "liaci"
 RARE_REPEATS = {4: 3, 5: 2, 3: 2, 7: 2, 8: 2}
 DEFECT_REPEATS = {4: 6}
 
+FOCUSED_CROP_SCALES = {
+    4: (0.55, 0.85),  # defect
+    5: (0.65, 0.90),  # corrosion
+    2: (0.75, 0.95),  # paint_peel
+    8: (0.70, 0.90),  # bilge_keel
+}
+
 
 def parse_image_size(spec):
     if isinstance(spec, dict):
         return spec
     h, w = spec.lower().split("x")
     return {"height": int(h), "width": int(w)}
+
+
+def parse_focused_classes(spec):
+    """Converte nomes/ids separados por vírgula em tupla de ids de classe."""
+    if spec is None or spec == "":
+        return (4,)
+    if isinstance(spec, (list, tuple)):
+        items = spec
+    else:
+        items = [part.strip() for part in str(spec).split(",") if part.strip()]
+    ids = []
+    for item in items:
+        if isinstance(item, int):
+            cls_id = item
+        elif str(item) in LABEL2ID:
+            cls_id = LABEL2ID[str(item)]
+        else:
+            try:
+                cls_id = int(item)
+            except (TypeError, ValueError):
+                raise ValueError(f"classe desconhecida para crop focado: {item!r}")
+        if cls_id < 0 or cls_id >= NUM_CLASSES:
+            raise ValueError(f"id de classe fora do intervalo: {cls_id}")
+        if cls_id not in ids:
+            ids.append(cls_id)
+    return tuple(ids) if ids else (4,)
 
 
 def _as_pil(x, mode=None):
@@ -109,12 +142,17 @@ def _random_crop(image, mask, scale_range=(0.75, 1.0)):
     return image, mask
 
 
-def _defect_focused_crop(image, mask, scale_range=(0.55, 0.85), jitter=0.10):
-    """Crop/zoom em torno de um pixel da classe defect, mantendo o alinhamento da máscara."""
+def _class_focused_crop(image, mask, class_ids=(4,), jitter=0.10):
+    """Crop/zoom em torno de um pixel de uma classe presente, mantendo o alinhamento da máscara."""
     mask_arr = np.asarray(mask)
-    ys, xs = np.nonzero(mask_arr == 4)
+    present = [c for c in class_ids if bool((mask_arr == c).any())]
+    if not present:
+        return image, mask
+    cls = random.choice(present)
+    ys, xs = np.nonzero(mask_arr == cls)
     if xs.size == 0:
         return image, mask
+    scale_range = FOCUSED_CROP_SCALES.get(int(cls), (0.55, 0.85))
     W, H = image.size
     s = random.uniform(*scale_range)
     cw = min(W, max(32, int(round(W * s))))
@@ -133,6 +171,11 @@ def _defect_focused_crop(image, mask, scale_range=(0.55, 0.85), jitter=0.10):
         image = image.resize((W, H), Image.BILINEAR)
         mask = mask.resize((W, H), Image.NEAREST)
     return image, mask
+
+
+def _defect_focused_crop(image, mask, scale_range=(0.55, 0.85), jitter=0.10):
+    """Compatibilidade: crop focado apenas na classe defect."""
+    return _class_focused_crop(image, mask, class_ids=(4,), jitter=jitter)
 
 
 def _random_affine(
@@ -199,6 +242,29 @@ def _color_jitter(image):
     return image
 
 
+def _color_jitter_mild(image):
+    """Jitter fotométrico mais fraco e sem hue, preservando cor/textura (corrosion vs marine_growth)."""
+    image = image.convert("RGB")
+    if random.random() < 0.7:
+        image = ImageEnhance.Brightness(image).enhance(random.uniform(0.8, 1.25))
+    if random.random() < 0.7:
+        image = ImageEnhance.Contrast(image).enhance(random.uniform(0.8, 1.25))
+    if random.random() < 0.6:
+        image = ImageEnhance.Color(image).enhance(random.uniform(0.8, 1.2))
+    if random.random() < 0.3:
+        gamma = random.uniform(0.8, 1.3)
+        lut = [int(255 * ((i / 255.0) ** gamma)) for i in range(256)] * 3
+        image = image.point(lut)
+    if random.random() < 0.15:
+        image = image.filter(ImageFilter.GaussianBlur(radius=random.uniform(0.5, 1.2)))
+    if random.random() < 0.2:
+        arr = np.asarray(image, dtype=np.float32)
+        noise = np.random.normal(0.0, random.uniform(2.0, 6.0), arr.shape).astype(np.float32)
+        arr = np.clip(arr + noise, 0, 255).astype(np.uint8)
+        image = Image.fromarray(arr)
+    return image
+
+
 def _photometric(image, strong=True):
     image = image.convert("RGB")
     if strong:
@@ -229,7 +295,7 @@ def _photometric(image, strong=True):
     return image
 
 
-def _augment(image, mask, mode="strong", defect_crop_prob=0.0):
+def _augment(image, mask, mode="strong", defect_crop_prob=0.0, focused_crop_classes=(4,)):
     if mode == "basic":
         if random.random() < 0.5:
             image = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
@@ -243,7 +309,7 @@ def _augment(image, mask, mode="strong", defect_crop_prob=0.0):
         if random.random() < 0.5:
             image, mask = _random_crop(image, mask)
         if defect_crop_prob > 0 and random.random() < defect_crop_prob:
-            image, mask = _defect_focused_crop(image, mask)
+            image, mask = _class_focused_crop(image, mask, class_ids=focused_crop_classes)
         image = _photometric(image, strong=True)
         return image, mask
     if mode == "strong_v2":
@@ -251,10 +317,23 @@ def _augment(image, mask, mode="strong", defect_crop_prob=0.0):
         if random.random() < 0.5:
             image, mask = _random_crop(image, mask)
         if defect_crop_prob > 0 and random.random() < defect_crop_prob:
-            image, mask = _defect_focused_crop(image, mask)
+            image, mask = _class_focused_crop(image, mask, class_ids=focused_crop_classes)
         if random.random() < 0.6:
             image, mask = _random_affine(image, mask)
         image = _color_jitter(image)
+        return image, mask
+    if mode == "strong_v3":
+        image, mask = _dihedral(image, mask)
+        if random.random() < 0.5:
+            image, mask = _random_crop(image, mask)
+        if defect_crop_prob > 0 and random.random() < defect_crop_prob:
+            image, mask = _class_focused_crop(image, mask, class_ids=focused_crop_classes)
+        if random.random() < 0.6:
+            image, mask = _random_affine(
+                image, mask, max_rotate=18.0, scale_range=(0.85, 1.15),
+                max_translate=0.06, max_shear=6.0,
+            )
+        image = _color_jitter_mild(image)
         return image, mask
     return image, mask
 
@@ -262,10 +341,11 @@ def _augment(image, mask, mode="strong", defect_crop_prob=0.0):
 class SegmentTransform:
     """Transform batch de imagens/máscaras; classe de topo para ser picklable (DataLoader workers)."""
 
-    def __init__(self, processor, augment="none", defect_crop_prob=0.0):
+    def __init__(self, processor, augment="none", defect_crop_prob=0.0, focused_crop_classes=(4,)):
         self.processor = processor
         self.augment = augment
         self.defect_crop_prob = defect_crop_prob
+        self.focused_crop_classes = tuple(focused_crop_classes)
 
     def __call__(self, example_batch):
         images = [_as_pil(x, "RGB") for x in example_batch["image"]]
@@ -275,6 +355,7 @@ class SegmentTransform:
                 images[i], masks[i] = _augment(
                     images[i], masks[i], mode=self.augment,
                     defect_crop_prob=self.defect_crop_prob,
+                    focused_crop_classes=self.focused_crop_classes,
                 )
         # segmentation_maps garante que a máscara é redimensionada junto com a
         # imagem (nearest), mantendo o alinhamento espacial.
@@ -283,8 +364,11 @@ class SegmentTransform:
         return inputs
 
 
-def _make_transform(processor, augment="none", defect_crop_prob=0.0):
-    return SegmentTransform(processor, augment=augment, defect_crop_prob=defect_crop_prob)
+def _make_transform(processor, augment="none", defect_crop_prob=0.0, focused_crop_classes=(4,)):
+    return SegmentTransform(
+        processor, augment=augment, defect_crop_prob=defect_crop_prob,
+        focused_crop_classes=focused_crop_classes,
+    )
 
 
 def get_processor(model_name=PRETRAINED_MODEL, image_size=IMAGE_SIZE):
@@ -302,7 +386,10 @@ def processor_image_size(processor):
     return {"height": int(size["height"]), "width": int(size["width"])}
 
 
-def get_datasets(image_size=IMAGE_SIZE, aug="strong", processor=None, defect_crop_prob=0.0):
+def get_datasets(
+    image_size=IMAGE_SIZE, aug="strong", processor=None,
+    defect_crop_prob=0.0, focused_crop_classes=(4,),
+):
     """Carrega o dataset LIACi e aplica transformações"""
     ds = load_dataset(DATASET_NAME, DATASET_CONFIG)
     train_ds = ds["train"]
@@ -313,7 +400,10 @@ def get_datasets(image_size=IMAGE_SIZE, aug="strong", processor=None, defect_cro
         processor = get_processor(image_size=image_size)
 
     train_ds.set_transform(
-        _make_transform(processor, augment=aug, defect_crop_prob=defect_crop_prob)
+        _make_transform(
+            processor, augment=aug, defect_crop_prob=defect_crop_prob,
+            focused_crop_classes=focused_crop_classes,
+        )
     )
     val_ds.set_transform(_make_transform(processor, augment="none"))
     test_ds.set_transform(_make_transform(processor, augment="none"))
@@ -321,7 +411,22 @@ def get_datasets(image_size=IMAGE_SIZE, aug="strong", processor=None, defect_cro
     return train_ds, val_ds, test_ds, processor
 
 
-def get_model_and_processor(model_name=PRETRAINED_MODEL, image_size=IMAGE_SIZE):
+def get_clean_dataset(
+    split="train", image_size=IMAGE_SIZE, processor=None, max_samples=0, seed=42,
+):
+    """Split sem augmentação (para avaliação limpa de overfitting)."""
+    ds = load_dataset(DATASET_NAME, DATASET_CONFIG)[split]
+    if processor is None:
+        processor = get_processor(image_size=image_size)
+    ds.set_transform(_make_transform(processor, augment="none"))
+    if max_samples and max_samples < len(ds):
+        rng = random.Random(seed)
+        indices = sorted(rng.sample(range(len(ds)), int(max_samples)))
+        ds = IndexedDataset(ds, indices)
+    return ds, processor
+
+
+def get_model_and_processor(model_name=PRETRAINED_MODEL, image_size=IMAGE_SIZE, **model_kwargs):
     """Retorna o modelo SegFormer e o processor"""
     model = SegformerForSemanticSegmentation.from_pretrained(
         model_name,
@@ -329,6 +434,7 @@ def get_model_and_processor(model_name=PRETRAINED_MODEL, image_size=IMAGE_SIZE):
         id2label=ID2LABEL,
         label2id=LABEL2ID,
         ignore_mismatched_sizes=True,
+        **model_kwargs,
     )
     return model, get_processor(model_name=model_name, image_size=image_size)
 

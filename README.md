@@ -3,8 +3,8 @@
 * **Course:** PAI
 * **Semester:** 2026.2
 * **Supervisor:** Manoela Kohler
-* **Start Date:** August 30th
-* **End Date:**
+* **Start Date:** July 22th
+* **End Date:** August 30th
 * **Group Members:**
   * Pedro Gabriel Serodio Sales
 

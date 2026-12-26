@@ -1,0 +1,709 @@
+% =====================================================================
+% Relatório -- PAI: Segmentação Semântica de Inspeções Submarinas de Casco
+% Compilar no Overleaf com pdfLaTeX (relatorio.tex + pasta figuras/).
+% Figuras geradas por gerar_figuras.py a partir de runs/ e relatorio/dados/.
+% Comandos de treino/avaliação e estrutura de arquivos: ver README.md.
+% =====================================================================
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[portuguese]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{microtype}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{amsmath,amssymb}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{hyperref}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!45!black,
+  citecolor=blue!45!black,
+  urlcolor=blue!45!black,
+  pdftitle={Segmentação Semântica de Inspeções Submarinas de Casco de Navio com SegFormer},
+  pdfauthor={Pedro Gabriel Serodio Sales}
+}
+
+\graphicspath{{figuras/}}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.45em}
+\setlength{\emergencystretch}{3em}
+\renewcommand{\arraystretch}{1.05}
+
+\newcommand{\cl}[1]{\texttt{#1}}
+\newcommand{\mioufg}{\ensuremath{\mathrm{mIoU}_{\mathrm{fg}}}}
+
+% Atalhos para os nomes das classes
+\newcommand{\cBG}{\cl{background}}
+\newcommand{\cSC}{\cl{sea\_\allowbreak{}chest\_\allowbreak{}grating}}
+\newcommand{\cPP}{\cl{paint\_\allowbreak{}peel}}
+\newcommand{\cOBV}{\cl{over\_\allowbreak{}board\_\allowbreak{}valve}}
+\newcommand{\cDEF}{\cl{defect}}
+\newcommand{\cCOR}{\cl{corrosion}}
+\newcommand{\cPROP}{\cl{propeller}}
+\newcommand{\cAN}{\cl{anode}}
+\newcommand{\cBK}{\cl{bilge\_\allowbreak{}keel}}
+\newcommand{\cMG}{\cl{marine\_\allowbreak{}growth}}
+\newcommand{\cSH}{\cl{ship\_\allowbreak{}hull}}
+
+\begin{document}
+\pagenumbering{roman}
+
+\begin{titlepage}
+	\begin{center}
+		\vspace{10pt}
+		\begin{figure}[!ht]
+			\centering
+			\includegraphics{0-puc-rio-logo.png}
+		\end{figure}
+		\huge{Segmentação Semântica de Inspeções Submarinas de Casco de Navio com SegFormer}
+		\vspace{12pt}
+
+		\vspace{70pt}
+
+		\textbf{Processamento e Análise de Imagens}
+		\textbf{\large{\\Projeto}}
+		\vspace{95pt}
+	\end{center}
+
+	\begin{flushleft}
+		\begin{tabbing}
+			Alunos\qquad\qquad\quad\=\kill
+			Alunos\>Pedro Gabriel Serodio Sales - 2211911\\
+			Supervisora\>Manoela Kohler\\
+		\end{tabbing}
+	\end{flushleft}
+	\begin{center}
+		Rio de Janeiro, 26 de Dezembro de 2026
+	\end{center}
+\end{titlepage}
+
+\newpage
+\thispagestyle{empty}
+
+\begin{abstract}
+Este relatório documenta o desenvolvimento, a metodologia e os resultados do projeto de
+segmentação semântica de imagens de inspeção submarina de casco de navio no subset
+\textbf{LIACi} do benchmark \textbf{AQUABENCH} (11 classes; desbalanceamento extremo, com
+\cDEF{} em 0,21\% dos pixels de treino e apenas 52 imagens). Construímos uma pipeline
+completa em PyTorch/Transformers com SegFormer B0, augmentação geométrica e fotométrica,
+crops focados em classes raras, oversampling, perda CE ponderada + Dice, TTA, avaliação
+limpa do treino e análise por classe e por matriz de confusão. Foram realizadas três
+rodadas de cinco seeds (42--46), todas avaliadas com TTA \cl{hvflip}: v3 (384$\times$672),
+v5 (512$\times$896) e v6 (512$\times$896 com rebalanceamento de classes). O \mioufg{} de
+teste foi $0{,}504 \pm 0{,}015$ (v3), $0{,}511 \pm 0{,}010$ (v5) e $0{,}510 \pm 0{,}007$
+(v6); nenhuma diferença entre rodadas é estatisticamente significativa (teste $t$ pareado,
+$p \ge 0{,}23$). Os ganhos concentram-se em \cPP{} (0,364 $\to$ 0,393) e \cAN{} (0,430
+$\to$ 0,470) da v3 para a v6, enquanto \cBK{} regrediu com a resolução maior e se recuperou
+parcialmente com o rebalanceamento. As confusões dominantes são \cDEF{} $\leftrightarrow$
+\cPROP{}, \cCOR{} $\leftrightarrow$ \cMG{} e \cPP{}/\cBK{} $\leftrightarrow$ \cSH{}.
+\end{abstract}
+
+\newpage
+\thispagestyle{empty}
+
+\tableofcontents
+
+\newpage
+\pagenumbering{arabic}
+
+% =====================================================================
+\section{Descrição do problema abordado}
+% =====================================================================
+
+A inspeção de cascos de navios por veículos operados remotamente (ROVs) gera grandes
+volumes de imagens subaquáticas que precisam ser analisadas para avaliar o estado de
+conservação do casco: crescimento marinho, corrosão, descascamento de pintura, defeitos
+estruturais, ânodos, válvulas, hélices, entre outros. O objetivo do projeto é a
+\textbf{segmentação semântica} dessas imagens --- classificar cada pixel em uma das 11
+classes do dataset LIACi, com foco no tratamento do forte desbalanceamento e na avaliação
+detalhada por classe.
+
+Os objetivos específicos foram: construir uma pipeline reprodutível de treino, validação
+e teste, com logs e artefatos por execução; medir o desempenho por classe (IoU, F1,
+precisão, recall e suporte) e analisar a matriz de confusão; melhorar as classes raras
+(\cDEF{}, \cCOR{}, \cPP{}, \cAN{}, \cBK{}) sem degradar as frequentes; quantificar a
+variabilidade entre seeds; e organizar rodadas controladas de ajuste de hiperparâmetros.
+
+Este documento segue as cinco partes da entrega: descrição do problema abordado;
+descrição da base de dados utilizada; metodologia adotada; relato dos experimentos
+realizados; e análise dos resultados e conclusões. Comandos de treino/avaliação e a
+estrutura de arquivos e artefatos estão documentados no \texttt{README.md} do repositório.
+
+% =====================================================================
+\clearpage
+\section{Descrição da base de dados utilizada}
+% =====================================================================
+
+Utilizamos o subset \textbf{LIACi} do benchmark \textbf{AQUABENCH}
+(\texttt{TorbenGl/AQUABENCH}, configuração \texttt{liaci}), uma reformulação do dataset
+LIACi (Waszak et al., 2023) com splits e convenção de fundo padronizados pelo benchmark
+(Globisch e Oehmcke, 2026). São 1.233 imagens de treino, 137 de validação e 191 de teste,
+originalmente em 576$\times$1024 pixels, com 11 classes (\cBG{} = 0 e dez classes de
+primeiro plano). A máscara é um mapa de índices de classe e a métrica oficial do benchmark
+é o \textbf{mIoU sobre as classes de primeiro plano}. O suporte total de teste é de
+49.287.168 pixels na resolução de trabalho de 384$\times$672 (191 imagens).
+
+A Tabela~\ref{tab:dataset} e a Figura~\ref{fig:distribuicao} resumem a distribuição de
+classes. O desbalanceamento é extremo: \cSH{} ocupa 46,15\% dos pixels de treino, \cDEF{}
+0,21\%, \cCOR{} 0,62\% e \cOBV{} 0,33\%. Mais crítico, \cDEF{} aparece em apenas 52 imagens
+de treino, 6 de validação e 7 de teste; \cCOR{} em 139, 15 e 23 imagens. Essa baixa
+frequência limita a estabilidade estatística das métricas dessas classes.
+
+\textbf{Verificação da base e dos splits.} O subset \cl{liaci} oficial foi carregado
+conforme os metadados do benchmark (\texttt{\_metadata/liaci.json}: 1.233/137/191 imagens,
+11 classes, \cl{id2label} idêntico ao do código); o teste é o split oficial e a validação,
+um \emph{holdout} estratificado de 10\% retirado do treino (seed 42). O dataset original de
+Waszak et al.\ (2023) tem 1.893 imagens, padronizadas pelo AQUABENCH em 1.561 imagens de
+576$\times$1024. Auditorias nos dados confirmaram: todas as imagens são RGB
+576$\times$1024 e as máscaras são \cl{L}, com valores em 0--10 (sem \cl{ignore\_index});
+não há imagens vazias de primeiro plano no treino nem na validação (apenas uma imagem
+totalmente \cBG{} no teste, índice 26, e duas de classe única); a proporção de imagens por
+classe é coerente entre os splits (\cDEF{} em 4,2\%, 4,4\% e 3,7\% das imagens; \cCOR{} em
+11,3\%, 10,9\% e 12,0\%); não há cópias ou quase duplicatas entre splits (RMSE em
+miniatura $\le 0{,}02$ em 0/137 imagens de validação e em 2/191 de teste contra o treino),
+descartando vazamento relevante de quadros de vídeo; o alinhamento imagem--máscara está
+correto nas classes raras; e os arquivos do LIACi estão inalterados desde setembro de 2026.
+
+\begin{table}[H]
+\centering
+\caption{Distribuição das classes no LIACi/AQUABENCH: frequência de pixels no treino,
+número de imagens contendo cada classe por split e pixels no teste na resolução de trabalho
+(384$\times$672).}
+\label{tab:dataset}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Classe & Freq.\ pixels (treino) & Imgs treino & Imgs val & Imgs teste & Pixels teste \\
+\midrule
+\cBG{}   & 21,985\% & 1206 & 136 & 186 & 11.441.299 \\
+\cSC{}   & 7,711\%  & 233  & 25  & 38  & 3.793.481 \\
+\cPP{}   & 3,253\%  & 569  & 67  & 95  & 1.454.452 \\
+\cOBV{}  & 0,332\%  & 100  & 11  & 20  & 157.689 \\
+\cDEF{}  & 0,210\%  & 52   & 6   & 7   & 20.475 \\
+\cCOR{}  & 0,619\%  & 139  & 15  & 23  & 476.710 \\
+\cPROP{} & 7,974\%  & 344  & 38  & 48  & 4.174.232 \\
+\cAN{}   & 0,562\%  & 359  & 36  & 52  & 195.611 \\
+\cBK{}   & 1,873\%  & 129  & 13  & 23  & 1.246.332 \\
+\cMG{}   & 9,332\%  & 532  & 52  & 80  & 3.920.305 \\
+\cSH{}   & 46,149\% & 1070 & 118 & 163 & 22.406.582 \\
+\midrule
+Total    & 100,00\% & 1233 & 137 & 191 & 49.287.168 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig_distribuicao_classes.pdf}
+\caption{Desbalanceamento do LIACi. À esquerda, frequência de pixels no treino (escala
+log); à direita, número de imagens contendo cada classe no treino e no teste.}
+\label{fig:distribuicao}
+\end{figure}
+
+\textbf{Protocolo.} O cartão do AQUABENCH reserva a validação para monitoramento, não para
+seleção de modelo; neste trabalho acadêmico usamos a validação para seleção de checkpoint
+e comparação de receitas e reservamos o teste para a avaliação final.
+
+% =====================================================================
+\clearpage
+\section{Metodologia adotada}
+% =====================================================================
+
+\subsection{Dados, augmentação e balanceamento}
+
+As imagens são carregadas com o \texttt{SegformerImageProcessor} (normalização ImageNet) e
+as máscaras acompanham o redimensionamento com interpolação \emph{nearest} via
+\texttt{segmentation\_maps}. A resolução de trabalho padrão é 384$\times$672 (múltiplo de
+32, aspecto 4:7); as Rodadas 2 e 3 usaram 512$\times$896. Avaliações em 576$\times$1024
+sem retreinar degradaram o resultado, então qualquer ganho de resolução exige treinar na
+nova resolução.
+
+A augmentação é aplicada apenas no treino. O perfil \texttt{strong\_v3}, usado nas três
+rodadas de cinco seeds, combina flips, \emph{random affine} suave (rotação
+$\pm18^\circ$, escala 0,85--1,15, translação $\pm6\%$, shear $\pm6^\circ$, máscara em
+\emph{nearest} com bordas marcadas com \texttt{ignore\_index}) e jitter fotométrico sem
+alteração de matiz (brilho/contraste 0,8--1,25, cor 0,8--1,2, gamma 0,8--1,3, blur e ruído
+leves), preservando o sinal de cor/textura que separa \cCOR{} de \cMG{}. Os perfis
+\texttt{strong} (sem affine) e \texttt{strong\_v2} (amplitudes maiores e matiz $\pm0{,}05$)
+foram usados nas receitas v1--v2.
+
+\textbf{Crops focados e oversampling.} Com probabilidade configurável, sorteia-se uma
+classe-alvo presente na máscara e recorta-se uma janela centrada em um pixel dessa classe
+(jitter de 10\%), redimensionando imagem e máscara de volta à resolução de trabalho; as
+escalas de zoom são \cDEF{} 0,55--0,85, \cCOR{} 0,65--0,90, \cBK{} 0,70--0,90 e \cPP{}
+0,75--0,95. Imagens com classes raras são repetidas no índice de treino (multiplicador =
+máximo entre as classes presentes): a v3 usou \cDEF{} 6, \cCOR{} 4, \cOBV{}/\cAN{}/\cBK{}
+2 (2.370 amostras) e a v6 usou \cCOR{} 5 e \cBK{} 3 (2.624 amostras). Ao final do treino,
+o melhor checkpoint é avaliado em 200 imagens de treino sem augmentação (\emph{treino
+limpo}), para medir generalização sem a distorção das augmentações.
+
+\subsection{Modelo, perda e otimização}
+
+O modelo é o \textbf{SegFormer B0} inicializado com pesos do decoder pré-treinado no ADE20K
+(\texttt{nvidia/segformer-b0-finetuned-ade-512-512}) e cabeça de classificação para 11
+classes; o baseline E0 usou apenas o encoder (\texttt{nvidia/mit-b0}). A arquitetura usa
+LayerNorm (não BatchNorm), de modo que batches pequenos não corrompem estatísticas de
+normalização, e mantém \texttt{drop\_path\_rate=0,1} e \texttt{classifier\_dropout\_prob=0,1}.
+
+A loss combina entropia cruzada ponderada e Dice multiclasse sobre o softmax:
+\begin{equation}
+\mathcal{L} = \mathcal{L}_{\mathrm{CE}}^{\mathrm{pond}} + \lambda_{\mathrm{Dice}}\,\mathcal{L}_{\mathrm{Dice}},
+\qquad \lambda_{\mathrm{Dice}} = 0{,}5.
+\end{equation}
+Os pesos padrão são $w_c \propto (1/f_c)^{0{,}5}$, normalizados para média 1 e recortados
+em [0,2; 3,0], com substituições por classe via \texttt{-{}-class-weights} (v3:
+\cCOR{}=\cDEF{}=3,0, \cOBV{}=1,6, \cAN{}=1,1, \cBK{}=0,7; v6: \cCOR{}=\cDEF{}=3,3 e
+\cBK{}=1,0). Também implementamos loss focal e focal+Dice, ainda não testadas em rodada
+completa.
+
+O otimizador é o \textbf{AdamW} com lr $10^{-4}$, scheduler \emph{cosine} com warmup de 5\%
+dos passos, \texttt{weight\_decay}=0,01 (weight decay desacoplado, com efeito de
+regularização L2), \texttt{max\_grad\_norm}=2,0 e \texttt{fp16}. Não foi usada penalidade
+L1 (não é padrão para SegFormer e exigiria penalidade customizada); além do weight decay, o
+modelo usa \texttt{drop\_path\_rate=0,1} e \texttt{classifier\_dropout\_prob=0,1}. A v4
+testou regularização mais forte (dropout 0,05, weight decay 0,02, label smoothing 0,05) e
+foi descartada (Seção~\ref{sec:resultados}). A seleção do melhor checkpoint usa \mioufg{} na
+validação \emph{sem TTA}, com melhor época entre 30 e 47; o teste é reservado para a
+avaliação final. A Tabela~\ref{tab:receitas} resume as receitas; as rodadas v3, v5 e v6
+usam os mesmos seeds 42--46, o que permite comparação pareada.
+
+\begin{table}[H]
+\centering
+\caption{Resumo das receitas treinadas.}
+\label{tab:receitas}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}p{2.9cm}>{\raggedright\arraybackslash}p{3.0cm}>{\raggedright\arraybackslash}p{5.0cm}@{}}
+\toprule
+ID & Modelo / resolução & Aug / crops & Loss / pesos & Otimização / dados \\
+\midrule
+E0 & \texttt{mit-b0}, 384$\times$672 & flips + jitter 0,8--1,2 & CE simples & AdamW lr $6\times10^{-5}$ linear, 40 ép., batch 2$\times$4; 1233 imgs \\
+v1 & B0 ADE-512, 384$\times$672 & \texttt{strong} & weighted CE ($1/\sqrt{f}$) & cosine lr $10^{-4}$, 60 ép., batch efetivo 16, fp16 \\
+v2 & B0 ADE-512, 384$\times$672 & \texttt{strong\_v2}; crop \cDEF{} 0,5 & weighted CE & cosine lr $10^{-4}$, 60 ép., batch 2$\times$8, oversample \texttt{defect}; 2102 amostras \\
+v3 & B0 ADE-512, 384$\times$672 & \texttt{strong\_v3}; crops \cDEF{},\cCOR{} 0,5 & weighted CE+Dice (0,5); pesos v3 & cosine lr $10^{-4}$, 52 ép., batch 4$\times$4, clip 2,0; repeats defect 6, corrosion 4, valve/anode/bilge 2; 2370 amostras; seeds 42--46 \\
+v4 & B0 ADE-512, 384$\times$672 & \texttt{strong\_v3}; crops \cDEF{}, \cCOR{}, \cBK{} 0,5 & CE+Dice; pesos v4; label smoothing 0,05 & idem v3, wd 0,02, dropout 0,05; repeats bilge 3; 2490 amostras \\
+v5 & B0 ADE-512, 512$\times$896 & idem v3 & idem v3 & idem v3 (52 ép.); 2370 amostras; seeds 42--46 \\
+v6 & B0 ADE-512, 512$\times$896 & \texttt{strong\_v3}; crops \cDEF{}, \cCOR{}, \cBK{} 0,6 & CE+Dice; pesos v6 & idem v5 com 47 ép.; repeats defect 6, corrosion 5, valve/anode 2, bilge 3; 2624 amostras; seeds 42--46 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Avaliação e métricas}
+
+A avaliação percorre cada split com \texttt{shuffle=False} e calcula, a partir da matriz de
+confusão (linhas = classe real, colunas = predito):
+\begin{equation}
+\mathrm{IoU}_c = \frac{TP_c}{TP_c+FP_c+FN_c}, \quad
+P_c = \frac{TP_c}{TP_c+FP_c}, \quad
+R_c = \frac{TP_c}{TP_c+FN_c}, \quad
+F1_c = \frac{2P_cR_c}{P_c+R_c}.
+\end{equation}
+Reportamos \mioufg{} (média das classes de primeiro plano presentes), mIoU com todas as
+classes, acurácia de pixel e médias macro de precisão, recall e F1; a matriz é salva em CSV
+(absoluta e normalizada por linha) e as métricas por classe em
+\texttt{per\_class\_metrics.csv}. A acurácia de pixel é dominada pelas classes frequentes
+(\cSH{}, \cBG{}, \cPROP{}, \cMG{} e \cSC{} somam 92,8\% dos pixels de teste), enquanto as
+métricas macro dão peso igual às 11 classes; por isso a acurácia de pixel é bem maior que
+o macro-F1. Métricas de treino \emph{online} são coletadas sobre batches augmentados e
+oversampleados e não devem ser comparadas com validação/teste; para isso existe o
+\emph{treino limpo}.
+
+\textbf{TTA.} A predição final é a média dos logits sobre transformações de flip:
+\cl{hflip} (original + flip horizontal) e \cl{hvflip} (original + horizontal + vertical +
+ambos), aplicado apenas na avaliação; as métricas da v3 com \cl{hvflip} foram obtidas
+reavaliando os mesmos modelos. Para as figuras qualitativas, a seleção usa os modos
+\texttt{best\_worst}, \texttt{random} e \texttt{mixed} (padrão). Um calibrador de viés por
+classe (\texttt{calibrate\_bias.py}, \emph{coordinate ascent} na validação com holdout
+interno) foi testado no modelo v3 e piorou o holdout ($0{,}5095 \to 0{,}5007$), não sendo
+adotado.
+
+\subsection{Implementação}
+
+O código está organizado em módulos: \texttt{data.py} (dataset, augmentações,
+oversampling), \texttt{losses.py} (perdas e \texttt{SegTrainer}), \texttt{train.py},
+\texttt{evaluation.py} e \texttt{eval\_model.py} (inferência com TTA, métricas, matrizes e
+amostras), \texttt{callbacks.py}/\texttt{utils.py}, \texttt{calibrate\_bias.py},
+\texttt{train\_cnn.py} e \texttt{compare\_runs.py}. Correções relevantes: o escalonamento da
+loss pelo Trainer com acumulação de gradiente
+(\texttt{model\_accepts\_\allowbreak{}loss\_\allowbreak{}kwargs=False}), o carregamento de
+checkpoints do SegFormer no Transformers 5, a kernelização remota
+(\texttt{USE\_HUB\_\allowbreak{}KERNELS=NO}) e a seleção de amostras qualitativas.
+Comandos, flags e estrutura de artefatos estão no \texttt{README.md} do repositório.
+
+% =====================================================================
+\clearpage
+\section{Relato dos experimentos realizados}
+\label{sec:resultados}
+% =====================================================================
+
+\subsection{Baseline e receitas iniciais (E0--v4)}
+
+O baseline E0 (\texttt{mit-b0} sem decoder pré-treinado, CE simples, 40 épocas, batch
+2$\times$4) atingiu \mioufg{} 0,451 no teste, com IoU 0,000 em \cDEF{} e 0,042 em \cCOR{}.
+Um estudo de TTA em validação comparou sem TTA (0,4405), \cl{hflip} (0,4434) e
+\cl{hvflip} (0,4401), adotando-se inicialmente o \cl{hflip}. A v1 introduziu o decoder
+ADE-512, augmentação forte, weighted CE e fp16, atingindo 0,464; a v2 acrescentou
+\texttt{strong\_v2}, crop de \cDEF{}, oversampling e batch 2$\times$8, chegou a 0,491 e
+obteve o primeiro IoU não nulo em \cDEF{} (0,188), consolidando \cCOR{} (0,312).
+
+A v3 combinou \texttt{strong\_v3} (sem jitter de matiz), \texttt{weighted\_ce\_dice},
+pesos e crops ajustados, oversampling de corrosão, batch 4$\times$4 e 52 épocas, e
+alcançou 0,517 no teste (seed 42, TTA \cl{hflip}; mIoU total 0,537, acurácia de pixel
+0,825, macro F1 0,679), com avaliação limpa de treino em 0,722. A v4 testou regularização
+mais forte e label smoothing: apesar de atingir 0,541 na validação, caiu para 0,499 no
+teste, pior que a v3, e reduziu \cDEF{} (0,174) e \cCOR{} (0,252); foi descartada. A
+Tabela~\ref{tab:comparacao} resume as receitas de seed única e a
+Figura~\ref{fig:evolucao} mostra a evolução completa até a v6.
+
+\begin{table}[H]
+\centering
+\caption{Comparação das receitas de seed única no teste e na validação. Para a v1, as
+métricas macro foram calculadas a partir da matriz de confusão; para E0 não foram
+registradas.}
+\label{tab:comparacao}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Receita & Val \mioufg & Teste mIoU & Teste \mioufg & Ac.\ pixel & Macro P & Macro R & Macro F1 \\
+\midrule
+E0 (mit-b0)  & --    & 0,478 & 0,451 & 0,821 & --    & --    & --    \\
+v1           & 0,505 & 0,488 & 0,464 & 0,810 & 0,589 & 0,666 & 0,619 \\
+v2           & 0,527 & 0,513 & 0,491 & 0,815 & 0,642 & 0,704 & 0,657 \\
+v3 (seed 42) & 0,539 & 0,537 & 0,517 & 0,825 & 0,672 & 0,703 & 0,679 \\
+v4 (seed 42) & 0,541 & 0,520 & 0,499 & 0,821 & 0,645 & 0,690 & 0,661 \\
+\bottomrule
+\end{tabular}
+\medskip
+
+\parbox{0.92\textwidth}{\footnotesize Nota: a coluna ``Val \mioufg'' usa TTA \cl{none};
+o teste da v1--v4 usa TTA \cl{hflip}. As rodadas de cinco seeds (v3, v5 e v6) foram
+avaliadas com TTA \cl{hvflip} e estão nas Tabelas~\ref{tab:seeds}--\ref{tab:per_class}.}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{fig_evolucao_miou_teste.pdf}
+\caption{Evolução do \mioufg{} no teste. Cada barra indica a TTA usada; as três últimas
+mostram a média e o desvio-padrão dos 5 seeds das rodadas v3 (384$\times$672), v5
+(512$\times$896) e v6 (512$\times$896, balanceada), todas com \cl{hvflip}.}
+\label{fig:evolucao}
+\end{figure}
+
+\subsection{Rodada 1: v3 em cinco seeds (384$\times$672)}
+\label{sec:r1}
+
+Para separar efeito real de variância, a v3 foi repetida com cinco seeds (42--46), com os
+mesmos dados e protocolo (Tabela~\ref{tab:seeds}). Sem TTA, a validação e o teste tiveram
+\mioufg{} $0{,}526 \pm 0{,}012$ e $0{,}497 \pm 0{,}014$; com \cl{hflip}, $0{,}529 \pm
+0{,}009$ e $0{,}501 \pm 0{,}015$; com \cl{hvflip}, $0{,}532 \pm 0{,}010$ e $0{,}504 \pm
+0{,}015$. O \cl{hvflip} melhorou o teste em todas as seeds (0,5087$\to$0,5185;
+0,5031$\to$0,5059; 0,5105$\to$0,5184; 0,4801$\to$0,4875; 0,4835$\to$0,4897) e foi adotado
+como TTA padrão das rodadas seguintes. O melhor checkpoint ocorreu em média na época
+$35{,}8 \pm 5{,}7$ e o treino levou cerca de 3,5 h por seed.
+
+\subsection{Rodada 2: v5 (512$\times$896)}
+\label{sec:r2}
+
+A Rodada 2 manteve a receita da v3 e alterou apenas a resolução de trabalho para
+512$\times$896 (149 passos por época, batch efetivo 16, 52 épocas); por ser a única
+alteração, mede especificamente o efeito da resolução. O treino levou em média 4,5 h por
+seed (4,3--5,1 h) em uma RTX 2070 SUPER de 8 GB. O resultado foi $0{,}528 \pm 0{,}008$ na
+validação e $0{,}511 \pm 0{,}010$ no teste (macro F1 $0{,}674 \pm 0{,}010$, acurácia de
+pixel $0{,}821 \pm 0{,}002$), com melhor época média $40{,}0 \pm 4{,}9$. Em relação à v3,
+a v5 ganhou em \cAN{} (0,430 $\to$ 0,494), \cDEF{} (0,192 $\to$ 0,212), \cPP{} (0,364
+$\to$ 0,380) e \cMG{} (0,503 $\to$ 0,517), mas perdeu em \cBK{} (0,465 $\to$ 0,419; também
+na validação, 0,423 $\to$ 0,360); \cCOR{} ficou estável (0,303 $\to$ 0,298) com alta
+variabilidade (dp 0,068 no teste).
+
+\subsection{Rodada 3: v6 (512$\times$896, rebalanceamento)}
+\label{sec:r3}
+
+A Rodada 3 manteve a base da v5 e alterou apenas o balanceamento, motivada pela regressão
+de \cBK{} e pelo recall baixo de \cCOR{} e \cDEF{}: peso de \cBK{} de 0,7 para 1,0,
+\cCOR{} e \cDEF{} de 3,0 para 3,3; \cBK{} passou a participar dos crops focados
+(\cDEF{}, \cCOR{}, \cBK{}, probabilidade 0,6); e as repetições passaram a \cDEF{} 6,
+\cCOR{} 5 e \cBK{} 3. Com 2.624 amostras de treino, usaram-se 47 épocas (164 passos por
+época, 7.708 passos no total, contra 7.748 da v5; 4,8 h por seed em média, 4,3--5,7 h).
+O resultado foi $0{,}531 \pm 0{,}014$ na validação e $0{,}510 \pm 0{,}007$ no teste
+(macro F1 $0{,}673 \pm 0{,}005$, acurácia de pixel $0{,}821 \pm 0{,}007$), com melhor
+época média $39{,}0 \pm 4{,}7$. O rebalanceamento recuperou parcialmente \cBK{} (0,419
+$\to$ 0,441), melhorou \cPP{} (0,380 $\to$ 0,393, melhor valor das três rodadas) e \cCOR{}
+(0,298 $\to$ 0,304), mas reduziu \cAN{} (0,494 $\to$ 0,470), \cDEF{} (0,212 $\to$ 0,205) e
+\cOBV{} (0,554 $\to$ 0,543).
+
+\subsection{Comparação das três rodadas}
+\label{sec:comparacao}
+
+A Tabela~\ref{tab:seeds} reúne os resultados por seed das três rodadas e a
+Tabela~\ref{tab:rodadas} compara médias e diferenças pareadas (todas com TTA \cl{hvflip}).
+Na comparação pareada do \mioufg{} de teste, v5 $-$ v3 foi $+$0,0066 $\pm$ 0,0127
+($t=1{,}17$, $p \approx 0{,}31$; Wilcoxon $p=0{,}44$), v6 $-$ v5 foi $-$0,0010 $\pm$ 0,0095
+($t=-0{,}25$, $p \approx 0{,}82$) e v6 $-$ v3 foi $+$0,0056 $\pm$ 0,0095 ($t=1{,}31$,
+$p \approx 0{,}26$). Na validação, as diferenças foram $-$0,0040 (v5 $-$ v3), $+$0,0033
+(v6 $-$ v5) e $-$0,0007 (v6 $-$ v3), também não significativas. Nenhuma rodada se
+distingue estatisticamente das demais com cinco seeds: as diferenças de ~0,006 no teste
+são menores que a variabilidade entre seeds (dp 0,007--0,015).
+
+A v5 tem a maior média no teste (0,511) e a menor variabilidade em acurácia de pixel; a
+v6 tem a menor variabilidade no \mioufg{} (dp 0,007) e no macro F1 (dp 0,005 contra 0,013
+da v3) e o melhor equilíbrio nas classes raras de menor suporte; a v3 é a mais barata
+(~3,5 h por seed em 384$\times$672). A Tabela~\ref{tab:per_class} e a
+Figura~\ref{fig:iou_classes} detalham o efeito por classe; as curvas de validação das três
+rodadas são muito semelhantes, convergindo em torno de 0,53 a partir da época 35.
+
+\begin{table}[H]
+\centering
+\caption{Resultados por seed das três rodadas (TTA \cl{hvflip} na validação e no teste;
+treino limpo em 200 imagens sem augmentação).}
+\label{tab:seeds}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}llrrrrrr@{}}
+\toprule
+Rodada & Seed & Época & Val \mioufg & Teste \mioufg & Macro F1 & Ac.\ pixel & Limpo \mioufg \\
+\midrule
+v3 & 42 & 44 & 0,5461 & 0,5185 & 0,6802 & 0,8267 & 0,7254 \\
+   & 43 & 39 & 0,5280 & 0,5059 & 0,6671 & 0,8206 & 0,7393 \\
+   & 44 & 34 & 0,5217 & 0,5184 & 0,6806 & 0,8270 & 0,6842 \\
+   & 45 & 32 & 0,5378 & 0,4875 & 0,6527 & 0,8132 & 0,6811 \\
+   & 46 & 30 & 0,5253 & 0,4897 & 0,6554 & 0,8146 & 0,7057 \\
+\cmidrule(lr){2-8}
+   & Média & 35,8 $\pm$ 5,7 & 0,532 $\pm$ 0,010 & 0,504 $\pm$ 0,015 & 0,667 $\pm$ 0,013 & 0,820 $\pm$ 0,007 & 0,707 $\pm$ 0,025 \\
+\midrule
+v5 & 42 & 42 & 0,5313 & 0,5160 & 0,6799 & 0,8221 & 0,7078 \\
+   & 43 & 40 & 0,5279 & 0,5083 & 0,6714 & 0,8219 & 0,7488 \\
+   & 44 & 34 & 0,5184 & 0,5167 & 0,6792 & 0,8182 & 0,6863 \\
+   & 45 & 47 & 0,5389 & 0,4939 & 0,6574 & 0,8214 & 0,7078 \\
+   & 46 & 37 & 0,5225 & 0,5182 & 0,6796 & 0,8212 & 0,7121 \\
+\cmidrule(lr){2-8}
+   & Média & 40,0 $\pm$ 4,9 & 0,528 $\pm$ 0,008 & 0,511 $\pm$ 0,010 & 0,674 $\pm$ 0,010 & 0,821 $\pm$ 0,002 & 0,713 $\pm$ 0,023 \\
+\midrule
+v6 & 42 & 44 & 0,5371 & 0,5106 & 0,6747 & 0,8235 & 0,7120 \\
+   & 43 & 44 & 0,5072 & 0,5134 & 0,6763 & 0,8215 & 0,7542 \\
+   & 44 & 34 & 0,5310 & 0,5185 & 0,6781 & 0,8298 & 0,7059 \\
+   & 45 & 36 & 0,5417 & 0,5025 & 0,6670 & 0,8147 & 0,6886 \\
+   & 46 & 37 & 0,5384 & 0,5030 & 0,6690 & 0,8140 & 0,7113 \\
+\cmidrule(lr){2-8}
+   & Média & 39,0 $\pm$ 4,7 & 0,531 $\pm$ 0,014 & 0,510 $\pm$ 0,007 & 0,673 $\pm$ 0,005 & 0,821 $\pm$ 0,007 & 0,714 $\pm$ 0,024 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Comparação das três rodadas de cinco seeds (média $\pm$ dp, TTA \cl{hvflip}).
+As colunas $\Delta$ trazem a média das diferenças pareadas por seed $\pm$ dp.}
+\label{tab:rodadas}
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Métrica & v3 (384$\times$672) & v5 (512$\times$896) & v6 (512$\times$896) & $\Delta$ v5$-$v3 & $\Delta$ v6$-$v5 \\
+\midrule
+Val \mioufg & 0,532 $\pm$ 0,010 & 0,528 $\pm$ 0,008 & 0,531 $\pm$ 0,014 & $-$0,0040 $\pm$ 0,0064 & $+$0,0033 $\pm$ 0,0144 \\
+Teste \mioufg & 0,504 $\pm$ 0,015 & \textbf{0,511 $\pm$ 0,010} & 0,510 $\pm$ 0,007 & $+$0,0066 $\pm$ 0,0127 & $-$0,0010 $\pm$ 0,0095 \\
+Teste mIoU total & 0,525 $\pm$ 0,014 & 0,531 $\pm$ 0,009 & 0,530 $\pm$ 0,007 & $+$0,0063 $\pm$ 0,0117 & $-$0,0012 $\pm$ 0,0086 \\
+Teste macro P & 0,654 $\pm$ 0,018 & 0,665 $\pm$ 0,005 & 0,666 $\pm$ 0,013 & $+$0,0107 $\pm$ 0,0177 & $+$0,0014 $\pm$ 0,0103 \\
+Teste macro R & 0,701 $\pm$ 0,009 & 0,697 $\pm$ 0,014 & 0,700 $\pm$ 0,006 & $-$0,0038 $\pm$ 0,0093 & $+$0,0026 $\pm$ 0,0166 \\
+Teste macro F1 & 0,667 $\pm$ 0,013 & 0,674 $\pm$ 0,010 & 0,673 $\pm$ 0,005 & $+$0,0063 $\pm$ 0,0103 & $-$0,0005 $\pm$ 0,0080 \\
+Teste ac.\ pixel & 0,820 $\pm$ 0,007 & 0,821 $\pm$ 0,002 & 0,821 $\pm$ 0,007 & $+$0,0006 $\pm$ 0,0072 & $-$0,0003 $\pm$ 0,0076 \\
+Treino limpo \mioufg & 0,707 $\pm$ 0,025 & 0,713 $\pm$ 0,023 & 0,714 $\pm$ 0,024 & $+$0,0055 $\pm$ 0,0159 & $+$0,0018 $\pm$ 0,0140 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{IoU por classe no teste (média $\pm$ dp de 5 seeds, TTA \cl{hvflip}) nas três
+rodadas.}
+\label{tab:per_class}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Classe & v3 (384$\times$672) & v5 (512$\times$896) & v6 (512$\times$896) & $\Delta$ (v6$-$v3) \\
+\midrule
+\cBG{}   & 0,734 $\pm$ 0,004 & 0,737 $\pm$ 0,012 & 0,734 $\pm$ 0,010 & 0,000 \\
+\cSC{}   & 0,750 $\pm$ 0,008 & 0,750 $\pm$ 0,006 & 0,749 $\pm$ 0,007 & $-$0,001 \\
+\cPP{}   & 0,364 $\pm$ 0,018 & 0,380 $\pm$ 0,011 & 0,393 $\pm$ 0,010 & $+$0,029 \\
+\cOBV{}  & 0,552 $\pm$ 0,017 & 0,554 $\pm$ 0,036 & 0,543 $\pm$ 0,049 & $-$0,009 \\
+\cDEF{}  & 0,192 $\pm$ 0,021 & 0,212 $\pm$ 0,021 & 0,205 $\pm$ 0,022 & $+$0,013 \\
+\cCOR{}  & 0,303 $\pm$ 0,024 & 0,298 $\pm$ 0,068 & 0,304 $\pm$ 0,023 & $+$0,001 \\
+\cPROP{} & 0,718 $\pm$ 0,020 & 0,723 $\pm$ 0,011 & 0,719 $\pm$ 0,012 & $+$0,001 \\
+\cAN{}   & 0,430 $\pm$ 0,048 & 0,494 $\pm$ 0,018 & 0,470 $\pm$ 0,014 & $+$0,040 \\
+\cBK{}   & 0,465 $\pm$ 0,028 & 0,419 $\pm$ 0,027 & 0,441 $\pm$ 0,039 & $-$0,024 \\
+\cMG{}   & 0,503 $\pm$ 0,042 & 0,517 $\pm$ 0,020 & 0,512 $\pm$ 0,022 & $+$0,010 \\
+\cSH{}   & 0,763 $\pm$ 0,005 & 0,761 $\pm$ 0,004 & 0,760 $\pm$ 0,008 & $-$0,003 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig_iou_por_classe_v3_v5_v6.pdf}
+\caption{IoU por classe no teste nas três rodadas (média e desvio-padrão de 5 seeds, TTA
+\cl{hvflip}).}
+\label{fig:iou_classes}
+\end{figure}
+
+% =====================================================================
+\clearpage
+\section{Análise dos resultados e conclusões}
+\label{sec:analise}
+% =====================================================================
+
+\subsection{Análise de erros e confusões}
+
+A Tabela~\ref{tab:confusoes} e a Figura~\ref{fig:matriz_confusao} resumem os erros da v6
+no teste; o padrão é estrutural e praticamente o mesmo nas três rodadas. \cDEF{} perde
+45,2\% do recall para \cPROP{} e 14,8\% para \cPP{}, e 37,2\% dos pixels preditos como
+\cDEF{} vêm de \cPROP{} (com 7 imagens de teste, qualquer erro pesa muito no IoU). \cCOR{}
+perde 36,2\% do recall para \cMG{} e 10,7\% para \cSH{}; \cPP{} e \cBK{} perdem 17,3\% e
+27,1\% para \cSH{}, que é o principal sorvedouro de erros; \cOBV{} e \cAN{} continuam
+super-preditos (recall 0,862 e 0,790 contra precisão 0,594 e 0,537), sobretudo por pixels
+de \cSH{} e \cPP{}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\textwidth]{fig_matriz_confusao_v6_media.pdf}
+\caption{Matriz de confusão normalizada no teste (linhas = classe real, colunas =
+predito), média dos 5 seeds da v6 (TTA \cl{hvflip}). Valores em porcentagem; apenas células
+$\ge 0{,}5\%$ são anotadas.}
+\label{fig:matriz_confusao}
+\end{figure}
+
+Nas três rodadas, os recalls de \cDEF{} (0,267 $\to$ 0,303 $\to$ 0,291) e \cCOR{} (0,428
+$\to$ 0,397 $\to$ 0,385) pouco mudaram, enquanto \cPP{} melhorou continuamente (0,600
+$\to$ 0,609 $\to$ 0,612) e sua precisão subiu de 0,484 para 0,524; \cBK{} caiu com a
+resolução maior (0,664 $\to$ 0,628) e recuperou com o rebalanceamento (0,671). A v6 também
+elevou a precisão de \cCOR{} (0,511 $\to$ 0,548 $\to$ 0,591) e de \cDEF{} (0,412 $\to$
+0,420 $\to$ 0,435), ao custo de precisão em \cAN{} (0,484 $\to$ 0,562 $\to$ 0,537) e
+\cOBV{} (0,592 $\to$ 0,618 $\to$ 0,594) e de recall em \cDEF{} e \cCOR{}. Nenhum ajuste de
+pesos eliminou as confusões estruturais: \cPROP{} e \cSH{} absorvem a maior parte dos
+pixels das classes raras.
+
+\begin{table}[!ht]
+\centering
+\caption{Principais confusões no teste para a v6 (média dos 5 seeds, TTA \cl{hvflip}).
+``Recall perdido'' lista os destinos mais frequentes dos pixels reais da classe; ``falsos
+positivos'' lista as classes reais que mais contribuem para o total predito como a
+classe.}
+\label{tab:confusoes}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\textwidth}{@{}l c >{\raggedright\arraybackslash}X c >{\raggedright\arraybackslash}X@{}}
+\toprule
+Classe real & Recall & Recall perdido (top 3) & Precisão & Principais falsos positivos (top 3) \\
+\midrule
+\cDEF{}  & 0,291 & propeller 45,2\%; paint\_peel 14,8\%; sea\_chest 4,6\% & 0,435 & propeller 37,2\%; background 10,7\%; ship\_hull 5,2\% \\
+\cCOR{}  & 0,385 & marine\_growth 36,2\%; ship\_hull 10,7\%; paint\_peel 8,0\% & 0,591 & ship\_hull 23,5\%; marine\_growth 11,1\%; anode 2,1\% \\
+\cPP{}   & 0,612 & ship\_hull 17,3\%; marine\_growth 7,7\%; sea\_chest 3,7\% & 0,524 & ship\_hull 29,2\%; marine\_growth 8,1\%; background 4,9\% \\
+\cOBV{}  & 0,862 & marine\_growth 7,4\%; ship\_hull 4,0\%; propeller 1,1\% & 0,594 & ship\_hull 23,0\%; marine\_growth 8,5\%; paint\_peel 7,0\% \\
+\cBK{}   & 0,671 & ship\_hull 27,1\%; background 2,6\%; paint\_peel 2,3\% & 0,562 & ship\_hull 35,8\%; paint\_peel 3,2\%; background 2,9\% \\
+\cMG{}   & 0,659 & propeller 11,9\%; ship\_hull 9,3\%; sea\_chest 6,2\% & 0,698 & sea\_chest 7,9\%; ship\_hull 7,8\%; corrosion 4,7\% \\
+\cAN{}   & 0,790 & sea\_chest 8,4\%; ship\_hull 3,5\%; corrosion 3,3\% & 0,537 & paint\_peel 14,9\%; ship\_hull 11,9\%; propeller 6,4\% \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.49\textwidth}
+  \centering
+  \includegraphics[width=\textwidth]{fig_exemplo_melhor.png}
+  \caption{Melhor amostra: IoU fg do seed 42 = 0,99.}
+  \label{fig:amostra_melhor}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.49\textwidth}
+  \centering
+  \includegraphics[width=\textwidth]{fig_exemplo_pior.png}
+  \caption{Pior amostra: IoU fg = 0,00.}
+  \label{fig:amostra_pior}
+\end{subfigure}
+\caption{Exemplos qualitativos da avaliação do teste do seed 42 (v3): imagem, ground truth
+e predição.}
+\label{fig:amostras}
+\end{figure}
+
+\subsection{Discussão, limitações e comparação com o benchmark}
+
+Em termos absolutos, o melhor resultado de uma seed isolada foi \mioufg{} 0,518 no teste
+(v3 seed 42 e v6 seed 44, TTA \cl{hvflip}); a melhor média de cinco seeds foi $0{,}511
+\pm 0{,}010$ (v5), seguida de $0{,}510 \pm 0{,}007$ (v6) e $0{,}504 \pm 0{,}015$ (v3). A
+página oficial do
+AQUABENCH\footnote{\url{https://aquabench.github.io/} (acesso em dezembro de 2026).}
+reporta cerca de 0,32 mIoU no LIACi para os melhores métodos do benchmark, mas esse
+protocolo avalia encoders de visão congelados com cabeças leves (linear probing e decoder
+UPerNet congelado), enquanto aqui fizemos \emph{fine-tuning} completo do SegFormer B0 e
+usamos a validação para selecionar checkpoint. Os números não são diretamente comparáveis;
+ainda assim, o resultado é consistente para o escopo do projeto.
+
+As principais limitações são: (i) \textbf{suporte ínfimo} --- \cDEF{} tem 7 imagens de
+teste e 6 de validação, \cCOR{} tem 23 e 15, o que explica a variabilidade entre seeds
+(dp 0,007--0,015 no \mioufg{} de teste) e torna pouco confiável perseguir diferenças
+menores que 0,02; (ii) \textbf{diferença de domínio e memorização} --- o treino limpo
+atinge \mioufg{} 0,71 contra ~0,53 na validação, e as classes raras caem no teste nas três
+rodadas, sem que a regularização extra da v4 tenha reduzido o gap; e (iii) \textbf{uso da
+validação e do teste} --- o protocolo oficial reserva a validação para monitoramento e o
+teste foi consultado ao longo da exploração, risco mitigado pelo relato pareado das três
+rodadas com os mesmos seeds. Métricas \emph{online} de treino não são comparáveis a
+validação/teste, por isso usamos o treino limpo.
+
+\subsection{Conclusões}
+
+O projeto entregou uma pipeline completa e reprodutível de segmentação semântica para o
+LIACi/AQUABENCH, com logs por época, matrizes de confusão, métricas por classe, TTA e
+avaliação limpa de treino. Partindo do baseline E0 (\mioufg{} 0,451 no teste), as receitas
+evoluíram até 0,517 com a v3 (seed 42, TTA \cl{hflip}); nas três rodadas de cinco seeds
+com TTA \cl{hvflip}, o teste ficou em $0{,}504 \pm 0{,}015$ (v3, 384$\times$672),
+$0{,}511 \pm 0{,}010$ (v5, 512$\times$896) e $0{,}510 \pm 0{,}007$ (v6, balanceada), sem
+diferença estatisticamente significativa ($p \ge 0{,}23$): a v5 tem a maior média e a v6 a
+menor variabilidade e melhor equilíbrio nas classes raras. O gargalo permanece nas classes
+de suporte ínfimo (\cDEF{} IoU 0,205, \cCOR{} 0,304, \cPP{} 0,393, \cBK{} 0,441), com
+confusões estruturais bem identificadas (\cDEF{} $\leftrightarrow$ \cPROP{}, \cCOR{}
+$\leftrightarrow$ \cMG{}, \cPP{}/\cBK{} $\leftrightarrow$ \cSH{}). Como trabalhos futuros,
+indicam-se loss focal ponderada + Dice, SegFormer B1, copy-paste de patches raros, EMA/SWA
+e ensemble das cinco seeds, e treino na resolução nativa de 576$\times$1024.
+
+% =====================================================================
+\begin{thebibliography}{9}
+% =====================================================================
+\bibitem{waszak2023}
+M. Waszak, A. Cardaillac, B. Elvesæter, F. Rødslen e M. Ludvigsen.
+\emph{Semantic Segmentation in Underwater Ship Inspections: Benchmark and Data Set}.
+IEEE Journal of Oceanic Engineering, 48(2), 462--473, 2023.
+
+\bibitem{globisch2026}
+T. Globisch e S. Oehmcke.
+\emph{AQUABENCH: Evaluating Vision Foundation Models for Underwater Segmentation}.
+ECCV Workshops (Marine Vision), 2026.
+Dataset e código: \url{https://huggingface.co/datasets/TorbenGl/AQUABENCH};
+página do projeto: \url{https://aquabench.github.io/}.
+
+\bibitem{segformer}
+E. Xie, W. Wang, Z. Yu, A. Anandkumar, J. M. Alvarez e P. Luo.
+\emph{SegFormer: Simple and Efficient Design for Semantic Segmentation with Transformers}.
+NeurIPS, 2021.
+
+\bibitem{transformers}
+Hugging Face.
+\emph{Transformers Library} (versão 5.27.1 utilizada).
+\url{https://huggingface.co/docs/transformers}.
+\end{thebibliography}
+
+\end{document}

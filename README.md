@@ -291,15 +291,112 @@ python eval_model.py --split val --tta hflip --image-size 576x1024
 python train.py --exp e_v3_ce_dice --loss weighted_ce_dice --dice-weight 0.5 --class-weights "defect=3.5,corrosion=2.2,marine_growth=0.55,over_board_valve=1.1,anode=1.0,bilge_keel=0.7" --max-grad-norm 2.0 --val-tta hflip --clean-train-eval 200
 ```
 
-Próximos experimentos possíveis: focal ponderado (`weighted_focal_dice`), label
-smoothing 0.05, EMA/SWA de checkpoints, copy-paste de patches de classes raras,
-Lovász-Softmax, baselines CNN (U-Net MobileNetV2 / DeepLabV3+).
+### Resultados consolidados das rodadas de 5 seeds (v3, v5 e v6)
+
+Todas as rodadas de 5 seeds usam a mesma base: SegFormer B0 ADE-512, `aug=strong_v3`,
+`weighted_ce_dice` com `dice_weight=0.5`, AdamW (cosine + warmup, lr 1e-4), batch 4 ×
+grad_accum 4, `--max-grad-norm 2.0`, seleção de checkpoint pela validação **sem TTA** e
+avaliação final com TTA `hvflip` (melhor TTA em validação e teste nas 5 seeds da v3;
+`none` foi pior e `hflip` intermediária).
+
+| Receita | Resolução | Épocas | Val mIoU_fg | Teste mIoU_fg | Teste macro F1 | Pixel acc (teste) | Modelos |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| v3 baseline (5 seeds) | 384×672 | 52 | 0,532 ± 0,010 | 0,504 ± 0,015 | 0,667 ± 0,013 | 0,820 ± 0,007 | `experiments/v3_baseline/sXX/model` |
+| v4 regularização (1 seed, descartada) | 384×672 | 52 | 0,541 | 0,499 (hflip) | 0,661 | 0,821 | `experiments/e_v4_reg_bilge/model` |
+| v5 resolução (5 seeds) | 512×896 | 52 | 0,528 ± 0,008 | **0,511 ± 0,010** | 0,674 ± 0,010 | 0,821 ± 0,002 | `experiments/v5_res512/sXX/model` |
+| v6 balanceada (5 seeds) | 512×896 | 47 | 0,531 ± 0,014 | 0,510 ± 0,007 | 0,673 ± 0,005 | 0,821 ± 0,007 | `experiments/v6_balance/sXX/model` |
+
+- As três rodadas são estatisticamente indistinguíveis no teste (teste t pareado,
+  p ≥ 0,23): v5 − v3 = +0,0066 ± 0,0127 (p ≈ 0,31; Wilcoxon p ≈ 0,44); v6 − v5 =
+  −0,0010 ± 0,0095 (p ≈ 0,82); v6 − v3 = +0,0056 ± 0,0095 (p ≈ 0,26). A v3 é a mais
+  barata (~3,5 h/seed); a v5 tem a maior média; a v6 tem a menor variabilidade
+  (dp 0,007 no mIoU_fg e 0,005 no macro F1).
+- v3 → v5: ganhos em `anode` (IoU 0,430 → 0,494), `defect` (0,192 → 0,212),
+  `paint_peel` (0,364 → 0,380) e `marine_growth` (0,503 → 0,517); regressão em
+  `bilge_keel` (0,465 → 0,419).
+- v5 → v6 (rebalanceamento): recupera parcialmente `bilge_keel` (0,419 → 0,441) e
+  melhora `paint_peel` (0,380 → 0,393) e `corrosion` (0,298 → 0,304), mas reduz `anode`
+  (0,494 → 0,470), `defect` (0,212 → 0,205) e `over_board_valve` (0,554 → 0,543).
+  Da v3 para a v6: `paint_peel` +0,029, `anode` +0,040, `defect` +0,013, `bilge_keel`
+  −0,024.
+- Confusões persistentes nas três rodadas: `defect` → `propeller` (45% do recall
+  perdido) e `paint_peel`; `corrosion` → `marine_growth` (36%) e `ship_hull`;
+  `paint_peel`/`bilge_keel` → `ship_hull`; `over_board_valve`/`anode` super-preditos.
+- Tempo de treino por seed: ~3,5 h na v3 (384×672), 4,5 h na v5 e 4,8 h na v6
+  (512×896, RTX 2070 SUPER 8 GB). Logs: `runs/e_v6_sXX_<timestamp>/` (com `val/` e
+  `train_eval/`) e `runs/e_v6_sXX_test_<timestamp>/`.
+
+### Comandos das rodadas de 5 seeds (v3, v5 e v6)
+
+Comandos executados em PowerShell, repetindo para `s = 42..46`. A Rodada 2 (v5) usa o
+mesmo comando da Rodada 1, trocando `--exp`/`--out-dir`, adicionando `--image-size 512x896`
+e usando `--val-tta hvflip`. A Rodada 3 (v6) mantém a base da v5 e altera apenas o
+balanceamento: `bilge_keel` de 0,7 → 1,0, `corrosion` e `defect` de 3,0 → 3,3,
+`bilge_keel` nos crops focados (`defect,corrosion,bilge_keel`, prob 0,6) e repetições
+`defect=6,corrosion=5,over_board_valve=2,anode=2,bilge_keel=3` (2.624 amostras; 47 épocas
+para manter o orçamento de passos da v5).
+
+```powershell
+# Rodada 1 (v3, 384x672)
+python train.py --exp "e_v3_s$s" --out-dir "experiments/v3_baseline/s$s" --seed $s `
+  --aug strong_v3 --loss weighted_ce_dice --dice-weight 0.5 `
+  --class-weights "corrosion=3.0,defect=3.0,over_board_valve=1.6,anode=1.1,bilge_keel=0.7" `
+  --focused-crop-classes defect,corrosion --focused-crop-prob 0.5 `
+  --oversample-repeats "defect=6,corrosion=4,over_board_valve=2,anode=2,bilge_keel=2" `
+  --batch-size 4 --grad-accum 4 --max-grad-norm 2.0 --epochs 52 `
+  --val-tta none --clean-train-eval 200
+
+# Rodada 2 (v5, 512x896): mesmo comando com
+#   --exp "e_v5_s$s" --out-dir "experiments/v5_res512/s$s" --image-size 512x896 --val-tta hvflip
+
+# Rodada 3 (v6, 512x896, balanceada)
+python train.py --exp "e_v6_s$s" --out-dir "experiments/v6_balance/s$s" --seed $s `
+  --image-size 512x896 --aug strong_v3 --loss weighted_ce_dice --dice-weight 0.5 `
+  --class-weights "corrosion=3.3,defect=3.3,over_board_valve=1.6,anode=1.1,bilge_keel=1.0" `
+  --focused-crop-classes defect,corrosion,bilge_keel --focused-crop-prob 0.6 `
+  --oversample-repeats "defect=6,corrosion=5,over_board_valve=2,anode=2,bilge_keel=3" `
+  --batch-size 4 --grad-accum 4 --max-grad-norm 2.0 --epochs 47 `
+  --val-tta hvflip --clean-train-eval 200
+```
+
+**Avaliação.** Quando `--val-tta` é informado, o `train.py` já salva a validação com TTA em
+`runs/EXP_<timestamp>/val/`. O teste foi avaliado com:
+
+```powershell
+python eval_model.py --model-dir "experiments/<rodada>/s$s/model" --split test `
+  --tta hvflip --name "e_<versao>_s${s}_test"
+```
+
+Os valores da v3 com TTA `hvflip` (Tabelas 4–6 do relatório) foram obtidos reavaliando os
+mesmos modelos com `--tta hvflip`. Em caso de OOM em 512×896, usar
+`--batch-size 2 --grad-accum 8`. Estatísticas consolidadas das três rodadas (por seed, por
+classe e testes pareados) em `relatorio/dados/comparacao_v3_v5_v6.json`.
+
+### Estrutura de arquivos e artefatos
+
+- `runs/EXP_TIMESTAMP/`: configuração, logs (`epoch_metrics.csv`, `eval_log.csv`),
+  matrizes de confusão (CSV e PNG), métricas por classe, `summary.json`, `run_info.json` e
+  subpastas `val/`, `test/`, `train_eval/` e `samples/`.
+- `experiments/`: modelos e `train_config.json` por rodada e seed (`v3_baseline/sXX`,
+  `v5_res512/sXX`, `v6_balance/sXX`) e modelos únicos das receitas v3/v4.
+- `relatorio/dados/`: `v3_hvflip_5seeds.json` (avaliação da v3 com TTA `hvflip`, por
+  seed) e `comparacao_v3_v5_v6.json` (estatísticas das três rodadas, por classe e por
+  seed).
+- `relatorio/relatorio.tex`, `relatorio/figuras/` e `relatorio/gerar_figuras.py`: fonte,
+  figuras e script que regenera as figuras a partir de `runs/` e `relatorio/dados/`.
+
+Outros experimentos possíveis, caso haja tempo: focal ponderado (`weighted_focal_dice`),
+SegFormer B1 ADE-512 (batch 2 × 8 ou `--grad-checkpointing`), EMA/SWA e ensemble dos
+checkpoints das 5 seeds, copy-paste de patches de classes raras, Lovász-Softmax,
+baselines CNN (U-Net MobileNetV2 / DeepLabV3+). A matriz de confusão, as figuras e os
+testes estatísticos das rodadas estão detalhados em
+[`relatorio/relatorio.tex`](relatorio/relatorio.tex).
 
 ## Relatório LaTeX
 
 O documento consolidado do projeto (metodologia, implementação, resultados por receita,
-rodada de 5 seeds, análise de confusões e roteiro das próximas rodadas) está em
-[`relatorio/relatorio.tex`](relatorio/relatorio.tex), com o PDF compilado em
+três rodadas de 5 seeds — v3, v5 e v6 —, análise de confusões e trabalhos futuros) está
+em [`relatorio/relatorio.tex`](relatorio/relatorio.tex), com o PDF compilado em
 [`relatorio/relatorio.pdf`](relatorio/relatorio.pdf) e as figuras em
 `relatorio/figuras/` (regeneráveis com `python relatorio/gerar_figuras.py`). Para compilar
 no Overleaf, envie a pasta `relatorio/` completa (`relatorio.tex` + `figuras/`) ou copie o

@@ -326,6 +326,7 @@ def main():
         "lr_scheduler_kwargs": lr_scheduler_kwargs,
         "warmup_steps": warmup_steps,
         "weight_decay": args.weight_decay,
+        "max_grad_norm": args.max_grad_norm,
         "hidden_dropout_prob": getattr(model.config, "hidden_dropout_prob", None),
         "attention_probs_dropout_prob": getattr(model.config, "attention_probs_dropout_prob", None),
         "classifier_dropout_prob": getattr(model.config, "classifier_dropout_prob", None),

@@ -1,0 +1,164 @@
+\documentclass[a4paper, 12pt]{article}
+%\input{numeric.bbx}
+\usepackage[portuguese]{babel}
+\usepackage[utf8]{inputenc}
+\usepackage{amssymb}
+\usepackage{amsmath}
+\usepackage{indentfirst}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{graphics}
+\usepackage{float}
+
+\usepackage{placeins}
+\usepackage{siunitx}
+\usepackage{tabularx}
+ \usepackage{color}
+\usepackage[pdftex]{hyperref}
+%\usepackage[alf]{abntex2cite}
+\usepackage[colorinlistoftodos]{todonotes}
+\usepackage[nottoc]{tocbibind}
+\usepackage[sort,numbers]{natbib}
+\usepackage[english]{babel}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{listings}
+%\usepackage{cite}
+\usepackage{biblatex} %Imports biblatex package
+\addbibresource{example.bib} %Import the bibliography file
+
+\newcommand{\estiloR}{
+  \lstset{ %
+    language=R,                     % the language of the code
+    basicstyle=\footnotesize,       % the size of the fonts that are used for the code
+    numbers=left,                   % where to put the line-numbers
+    numberstyle=\tiny\color{gray},  % the style that is used for the line-numbers
+    stepnumber=1,                   % the step between two line-numbers. If it's 1, each line
+                                    % will be numbered
+    numbersep=5pt,                  % how far the line-numbers are from the code
+    backgroundcolor=\color{white},  % choose the background color. You must add \usepackage{color}
+    showspaces=false,               % show spaces adding particular underscores
+    showstringspaces=false,         % underline spaces within strings
+    showtabs=false,                 % show tabs within strings adding particular underscores
+    frame=single,                   % adds a frame around the code
+    rulecolor=\color{black},        % if not set, the frame-color may be changed on line-breaks within not-black text (e.g. commens (green here))
+    tabsize=2,                      % sets default tabsize to 2 spaces
+    captionpos=b,                   % sets the caption-position to bottom
+    breaklines=true,                % sets automatic line breaking
+    breakatwhitespace=false,        % sets if automatic breaks should only happen at whitespace
+    title=\lstname,                 % show the filename of files included with \lstinputlisting;
+                                    % also try caption instead of title
+    keywordstyle=\color{blue},      % keyword style
+    commentstyle=\color{darkgreen},   % comment style
+    stringstyle=\color{red},      % string literal style
+    escapeinside={\%*}{*)},         % if you want to add a comment within your code
+    morekeywords={*,...}          % if you want to add more keywords to the set
+}}
+
+ \definecolor{Blue}{rgb}{0,0,0.9}
+%\title{Trabalho 1 - ENG1420}
+
+%author{Pedro Gabriel \\ Eduardo Sarruf}
+
+%\date{\today}
+
+\begin{document}
+%\maketitle
+
+\begin{titlepage}
+	\begin{center}
+		
+
+\vspace{10pt}
+%\begin{figure}[!ht]
+%\centering
+%\includegraphics{0-puc-rio-logo.png}
+
+%\end{figure}
+\begin{figure}[!ht]
+\centering
+\includegraphics{imagens/0-puc-rio-logo.png}
+\end{figure}
+\huge{Analisadores Léxicos e Sintáticos}
+        \vspace{70pt}
+        
+		\textbf{INF1022}
+		\textbf{\large{\\Projeto}}
+		\vspace{65pt}
+		
+	\end{center}
+	
+	\begin{flushleft}
+		\begin{tabbing}
+			Alunos\qquad\qquad\=\>Pedro Gabriel - 2211911\\
+			Professor\>Guilherme Torely\\
+	\end{tabbing}
+		  
+	\end{flushleft}
+	\begin{center}
+		%\vspace{\fill}
+		Rio de Janeiro, 27 de Novembro de 2023
+	\end{center}
+\end{titlepage}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\newpage
+\tableofcontents
+\thispagestyle{empty}
+
+\newpage
+\pagenumbering{arabic}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%equ
+\section{Preparação}
+Para ter o projeto rodando em sua máquina é necessário instalar os pacotes Flex e Bison. Para as instalações a seguir, você receberá uma pergunta S/N - responda com 'y', para sim.
+
+\begin{lstlisting}
+
+$ sudo apt-get install flex
+$ sudo apt-get install bison
+
+\end{lstlisting}
+
+\section{Desenvolvimento}
+
+A gramática apresentada na declaração do projeto é claramente ambígua.
+
+A solução para o primeiro tipo de conflito é bastante trivial: simplesmente trocar os termos transforma a recursão à direita em recursão à esquerda, o que é adequado para analisadores LALR!
+
+\begin{lstlisting}
+
+cmds: cmd cmds (ANTES)
+cmds: cmds cmd (DEPOIS)
+
+varlist: VARNAME varlist (ANTSE)
+varlist: varlist VARNAME (DEPOIS)
+
+\end{lstlisting}
+
+Mas para corrigir a ambiguidade do conflito do tipo SE , existem duas maneiras principais: ou reescrevemos a gramática para torná-la inequívoca ou usamos ferramentas Bison para definir qual regra tem mais prioridade (ou conforme escrito na documentação do Bison, ' precedência') sobre o outro. Optamos por mudar a gramática para que cada S Ecláusula termine com o FIMSEtoken, assim como cada cláusula ENQUANTO and FACA. Então partimos desta regra:
+
+\begin{lstlisting}
+
+(ANTES)
+cmds:  SE condicao ENTAO cmd 
+cmds:  SE condicao ENTAO cmd SENAO cmd 
+
+(DEPOIS)
+cmds: SE condicao ENTAO cmd (ANTSE)
+cmds: SE condicao ENTAO cmd SENAO cmd (DEPOIS)
+
+\end{lstlisting}
+
+\section{Testes}
+
+Foram usados os testes apresentados no próprio enunciado e foi obtido resultados satisfatórios de acordo com os exemplos apresentados.
+
+
+%\bibliographystyle{ieeetr}
+%\bibliographystyle{unsrt}
+%\bibliography{example}
+%\printbibliography
+\printbibliography %Prints bibliography
+
+\end{document}

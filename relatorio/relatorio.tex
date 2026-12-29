@@ -128,7 +128,7 @@ A inspeção de cascos de navios por veículos operados remotamente (ROVs) gera 
 volumes de imagens subaquáticas que precisam ser analisadas para avaliar o estado de
 conservação do casco: crescimento marinho, corrosão, descascamento de pintura, defeitos
 estruturais, ânodos, válvulas, hélices, entre outros. O objetivo do projeto é a
-\textbf{segmentação semântica} dessas imagens --- classificar cada pixel em uma das 11
+\textbf{segmentação semântica} dessas imagens: classificar cada pixel em uma das 11
 classes do dataset LIACi, com foco no tratamento do forte desbalanceamento e na avaliação
 detalhada por classe.
 
@@ -142,8 +142,8 @@ Este documento segue as cinco partes da entrega: descrição do problema abordad
 descrição da base de dados utilizada; metodologia adotada; relato dos experimentos
 realizados; e análise dos resultados e conclusões. Comandos de treino/avaliação e a
 estrutura de arquivos e artefatos estão documentados no \texttt{README.md} do repositório.
-Todo o material do projeto --- código-fonte, scripts, dados consolidados, figuras e o
-próprio relatório --- está disponível publicamente no repositório do GitHub
+Todo o material do projeto, incluindo código-fonte, scripts, dados consolidados, figuras e o
+próprio relatório, está disponível publicamente no repositório do GitHub
 \url{https://github.com/salespedrogabriel/PAI-Image-Processing-and-Analysis}, para
 consulta e verificação dos arquivos e resultados aqui apresentados.
 
@@ -661,13 +661,13 @@ UPerNet congelado), enquanto aqui fizemos \emph{fine-tuning} completo do SegForm
 usamos a validação para selecionar checkpoint. Os números não são diretamente comparáveis;
 ainda assim, o resultado é consistente para o escopo do projeto.
 
-As principais limitações são: (i) \textbf{suporte ínfimo} --- \cDEF{} tem 7 imagens de
+As principais limitações são: (i) \textbf{suporte ínfimo}: \cDEF{} tem 7 imagens de
 teste e 6 de validação, \cCOR{} tem 23 e 15, o que explica a variabilidade entre seeds
 (dp 0,007--0,015 no \mioufg{} de teste) e torna pouco confiável perseguir diferenças
-menores que 0,02; (ii) \textbf{diferença de domínio e memorização} --- o treino limpo
+menores que 0,02; (ii) \textbf{diferença de domínio e memorização}: o treino limpo
 atinge \mioufg{} 0,71 contra ~0,53 na validação, e as classes raras caem no teste nas três
 rodadas, sem que a regularização extra da v4 tenha reduzido o gap; e (iii) \textbf{uso da
-validação e do teste} --- o protocolo oficial reserva a validação para monitoramento e o
+validação e do teste}: o protocolo oficial reserva a validação para monitoramento e o
 teste foi consultado ao longo da exploração, risco mitigado pelo relato pareado das três
 rodadas com os mesmos seeds. Métricas \emph{online} de treino não são comparáveis a
 validação/teste, por isso usamos o treino limpo.

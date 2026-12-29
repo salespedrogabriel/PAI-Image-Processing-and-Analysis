@@ -129,7 +129,7 @@ Inspection of ship hulls by remotely operated vehicles (ROVs) produces large vol
 underwater images that must be analyzed to assess the state of conservation of the hull:
 marine growth, corrosion, paint peeling, structural defects, anodes, valves, propellers,
 among others. The goal of the project is the \textbf{semantic segmentation} of these
-images --- classifying each pixel into one of the 11 classes of the LIACi dataset, with a
+images: classifying each pixel into one of the 11 classes of the LIACi dataset, with a
 focus on handling the strong class imbalance and on detailed per-class evaluation.
 
 The specific objectives were: to build a reproducible training, validation, and test
@@ -142,8 +142,8 @@ This document follows the five parts of the deliverable: description of the prob
 addressed; description of the dataset used; methodology adopted; report of the experiments
 carried out; and analysis of results and conclusions. Training/evaluation commands and the
 file and artifact structure are documented in the repository \texttt{README.md}. All
-project material --- source code, scripts, consolidated data, figures, and this report
-itself --- is publicly available in the GitHub repository
+project material, including source code, scripts, consolidated data, figures, and this report,
+is publicly available in the GitHub repository
 \url{https://github.com/salespedrogabriel/PAI-Image-Processing-and-Analysis}, for
 consultation and verification of the files and results presented here.
 
@@ -654,12 +654,12 @@ UPerNet decoder), whereas here we fully \emph{fine-tuned} SegFormer B0 and used 
 select checkpoints. The numbers are not directly comparable; nevertheless, the result is
 consistent with the scope of the project.
 
-The main limitations are: (i) \textbf{extremely low support} --- \cDEF{} has 7 test and 6
+The main limitations are: (i) \textbf{extremely low support}: \cDEF{} has 7 test and 6
 validation images, \cCOR{} has 23 and 15, which explains the variability across seeds (sd
 0.007--0.015 in test \mioufg{}) and makes pursuing differences smaller than 0.02 unreliable;
-(ii) \textbf{domain difference and memorization} --- clean train reaches \mioufg{} 0.71
+(ii) \textbf{domain difference and memorization}: clean train reaches \mioufg{} 0.71
 against ~0.53 on validation, and rare classes drop on test in all three rounds, without
-v4's extra regularization reducing the gap; and (iii) \textbf{use of validation and test} ---
+v4's extra regularization reducing the gap; and (iii) \textbf{use of validation and test}:
 the official protocol reserves validation for monitoring and test was consulted throughout
 exploration, a risk mitigated by the paired reporting of the three rounds with the same
 seeds. \emph{Online} training metrics are not comparable with validation/test, which is why

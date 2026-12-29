@@ -1,4 +1,4 @@
-# [PAI] Image Processing and Analysis — Segmentação Semântica de Inspeções Submarinas de Casco de Navio
+# [PAI] Image Processing and Analysis — Semantic Segmentation of Underwater Ship Hull Inspections
 
 * **Course:** PAI
 * **Semester:** 2026.2
@@ -8,336 +8,335 @@
 * **Group Members:**
   * Pedro Gabriel Serodio Sales
 
-## Descrição do problema
+**Repository:** <https://github.com/salespedrogabriel/PAI-Image-Processing-and-Analysis>
 
-A inspeção de cascos de navios por ROVs (veículos operados remotamente) gera grandes
-volumes de imagens subaquáticas que precisam ser analisadas para identificar o estado
-de conservação do casco: crescimento marinho, corrosão, descascamento de pintura,
-defeitos estruturais, ânodos, válvulas, hélices etc. O objetivo deste trabalho é
-**segmentação semântica** dessas imagens — classificar cada pixel em uma das 11 classes
-do dataset LIACi — usando modelos de segmentação profunda (SegFormer e baselines
-convolucionais), com foco no tratamento do forte desbalanceamento entre classes
-(classes raras como `defect` e `corrosion`) e na avaliação detalhada por classe.
+## Problem description
 
-## Base de dados
+Ship hull inspection by ROVs (remotely operated vehicles) generates large volumes of
+underwater images that must be analyzed to identify the state of conservation of the hull:
+marine growth, corrosion, paint peeling, structural defects, anodes, valves, propellers,
+etc. The goal of this work is the **semantic segmentation** of these images — classifying
+each pixel into one of the 11 classes of the LIACi dataset — using deep segmentation models
+(SegFormer and convolutional baselines), with a focus on handling the strong class imbalance
+(rare classes such as `defect` and `corrosion`) and on detailed per-class evaluation.
 
-Utilizamos o subset **LIACi** do benchmark **AQUABENCH** (`TorbenGl/AQUABENCH`, config `liaci`),
-uma reformulação do dataset LIACi (Waszak et al., *IEEE JOE*, 2023) com splits,
-resolução e convenção de fundo padronizados:
+## Dataset
+
+We use the **LIACi** subset of the **AQUABENCH** benchmark (`TorbenGl/AQUABENCH`, config
+`liaci`), a reformulation of the LIACi dataset (Waszak et al., *IEEE JOE*, 2023) with
+standardized splits, resolution, and background convention:
 
 * 11 classes: `background`, `sea_chest_grating`, `paint_peel`, `over_board_valve`,
   `defect`, `corrosion`, `propeller`, `anode`, `bilge_keel`, `marine_growth`, `ship_hull`.
-* Splits: 1.233 imagens de treino, 137 de validação e 191 de teste, em 576×1024.
-* Forte desbalanceamento (frequência de pixels no treino): `ship_hull` 46,1%,
-  `background` 22,0%, `marine_growth` 9,3%, `propeller` 8,0%, `sea_chest_grating` 7,7%,
-  `paint_peel` 3,25%, `bilge_keel` 1,87%, `corrosion` 0,62% (139 imagens),
-  `anode` 0,56%, `over_board_valve` 0,33% (100 imagens), `defect` 0,21% (52 imagens).
-* Métrica oficial do benchmark: **mIoU sobre as classes de primeiro plano (excluindo
-  `background`)**. Reportamos também mIoU com todas as classes, pixel accuracy,
-  precisão/recall/F1 e IoU por classe.
-* Licença do LIACi: CC BY-NC-SA 4.0 (uso não comercial). Citar Waszak et al. (2023) e
+* Splits: 1,233 training images, 137 validation, and 191 test, at 576×1024.
+* Strong imbalance (pixel frequency in training): `ship_hull` 46.1%,
+  `background` 22.0%, `marine_growth` 9.3%, `propeller` 8.0%, `sea_chest_grating` 7.7%,
+  `paint_peel` 3.25%, `bilge_keel` 1.87%, `corrosion` 0.62% (139 images),
+  `anode` 0.56%, `over_board_valve` 0.33% (100 images), `defect` 0.21% (52 images).
+* Official benchmark metric: **mIoU over the foreground classes (excluding
+  `background`)**. We also report mIoU with all classes, pixel accuracy,
+  precision/recall/F1, and per-class IoU.
+* LIACi license: CC BY-NC-SA 4.0 (non-commercial use). Cite Waszak et al. (2023) and
   Globisch & Oehmcke (2026, AQUABENCH).
 
-## Metodologia
+## Methodology
 
-### Pré-processamento e augmentação
+### Preprocessing and augmentation
 
-* Imagens redimensionadas com `SegformerImageProcessor` (normalização ImageNet),
-  mantendo máscaras alinhadas via `segmentation_maps` (nearest). Resolução de trabalho
-  384×672 (múltiplo de 32, aspecto ≈ 9:16) e, nos experimentos de resolução, a nativa
-  576×1024.
-* Augmentação apenas no treino: grupo diedral completo (flips + rotações de 90°),
-  recorte/escala aleatória (0,75–1,0), jitter fotométrico (brilho/contraste/cor,
-  gamma, blur gaussiano e ruído), simulando variações de iluminação/turbidez do ROV.
-  O perfil padrão `--aug strong_v2` adiciona rotação arbitrária (±25°), random
-  affine (escala 0,8–1,2, translação ±8%, shear ±8°; máscara em nearest e bordas
-  ignoradas com `255`) e um ColorJitter mais forte (incluindo matiz); `--aug strong`
-  reproduz a augmentação anterior. O flag `--defect-crop-prob` (default `0.5`) aplica,
-  com essa probabilidade, um crop/zoom em torno de um pixel da classe `defect` em
-  imagens que a contêm (escala 55–85%), mantendo o alinhamento da máscara.
+* Images resized with `SegformerImageProcessor` (ImageNet normalization), keeping masks
+  aligned via `segmentation_maps` (nearest). Working resolution 384×672 (multiple of 32,
+  aspect ≈ 9:16) and, in the resolution experiments, the native 576×1024.
+* Augmentation on training only: full dihedral group (flips + 90° rotations), random
+  crop/scale (0.75–1.0), photometric jitter (brightness/contrast/color, gamma, Gaussian
+  blur, and noise), simulating the ROV's illumination/turbidity variations. The default
+  profile `--aug strong_v2` adds arbitrary rotation (±25°), random affine (scale 0.8–1.2,
+  translation ±8%, shear ±8°; mask in nearest mode and borders ignored with `255`), and a
+  stronger ColorJitter (including hue); `--aug strong` reproduces the previous
+  augmentation. The `--defect-crop-prob` flag (default `0.5`) applies, with that
+  probability, a crop/zoom around a `defect` pixel in images that contain it (scale
+  55–85%), keeping the mask aligned.
 
-### Modelos e treino
+### Models and training
 
-* **SegFormer B0** (`nvidia/mit-b0` ou inicialização `nvidia/segformer-b0-finetuned-ade-512-512`),
-  com cabeça de decodificação para 11 classes.
-* Loss: entropia cruzada ponderada por 1/√frequência (com clip) e variantes focal /
-  Dice; pesos calculados no split de treino.
-* Otimizador AdamW, scheduler cosine, warmup de 5%, fp16 (AMP), `seed=42`.
-* Seleção do melhor modelo pela **mIoU foreground na validação**; o conjunto de teste
-  é reservado para a avaliação final.
-* Oversampling das imagens com classes raras: o padrão `--oversample defect` repete
-  `defect` 6× mantendo os repeats das demais classes raras; `--oversample rare` repete
-  as classes raras (defect 3×) e `--oversample none` desativa.
-* TTA (test-time augmentation) por flip horizontal na avaliação.
-* Baselines CNN: U-Net (MobileNetV2) e DeepLabV3+ (ResNet-50) via
-  `segmentation_models_pytorch`, mesma pipeline de dados/loss/augmentação.
+* **SegFormer B0** (`nvidia/mit-b0` or initialization `nvidia/segformer-b0-finetuned-ade-512-512`),
+  with a decoding head for 11 classes.
+* Loss: cross-entropy weighted by 1/√frequency (with clip) and focal / Dice variants;
+  weights computed on the training split.
+* AdamW optimizer, cosine scheduler, 5% warmup, fp16 (AMP), `seed=42`.
+* Best model selection by **foreground mIoU on validation**; the test set is reserved for
+  the final evaluation.
+* Oversampling of images with rare classes: the default `--oversample defect` repeats
+  `defect` 6× while keeping the repeats of the other rare classes; `--oversample rare`
+  repeats the rare classes (`defect` 3×) and `--oversample none` disables it.
+* TTA (test-time augmentation) by horizontal flip at evaluation time.
+* CNN baselines: U-Net (MobileNetV2) and DeepLabV3+ (ResNet-50) via
+  `segmentation_models_pytorch`, same data/loss/augmentation pipeline.
 
-### Métricas e artefatos
+### Metrics and artifacts
 
-Cada execução salva em `runs/<exp>_<timestamp>/`: `config.json`, logs de treino/validação
-(CSV), curva de mIoU, matriz de confusão absoluta e normalizada (CSV/PNG), métricas por
-classe (CSV), `summary.json` e figuras de amostras. `compare_runs.py`
-consolida os experimentos.
+Each run saves to `runs/<exp>_<timestamp>/`: `config.json`, training/validation logs (CSV),
+mIoU curve, absolute and normalized confusion matrices (CSV/PNG), per-class metrics (CSV),
+`summary.json`, and sample figures. `compare_runs.py` consolidates the experiments.
 
-* **Uso das amostras**: no treino, o `Trainer` usa `RandomSampler` (embaralha todas as
-  amostras do índice, inclusive as repetidas pelo oversampling, a cada época; `seed`
-  controla a ordem) e `dataloader_drop_last=False`, então todas são vistas por época.
-  Validação e teste são avaliados inteiros com `shuffle=False` (a ordem é fixa, mas
-  nenhuma imagem é descartada; `num_samples` no `config.json` confere com o split).
-  As figuras em `samples/` são apenas uma seleção ilustrativa: `--samples-mode
-  best_worst` escolhe as piores/melhores por IoU foreground, `random` escolhe
-  aleatoriamente sem reposição e `mixed` (default) pega 1 pior + 1 melhor + o restante
-  aleatório sem repetição; `--samples-seed` fixa a semente (se omitida, um seed novo é
-  gerado por avaliação e registrado). O arquivo `samples/samples.json` grava os índices,
-  o motivo e o seed, e figuras `sample_*.png` antigas são removidas antes de salvar
-  (evitando acúmulo nas pastas `test/` e `val_eval/` de um treino reutilizadas por
-  vários `eval_model.py`).
+* **Use of samples**: during training, the `Trainer` uses `RandomSampler` (shuffles all
+  samples in the index, including those repeated by oversampling, every epoch; `seed`
+  controls the order) and `dataloader_drop_last=False`, so all samples are seen per epoch.
+  Validation and test are evaluated in full with `shuffle=False` (the order is fixed, but
+  no image is discarded; `num_samples` in `config.json` matches the split). The figures in
+  `samples/` are only an illustrative selection: `--samples-mode best_worst` picks the
+  worst/best by foreground IoU, `random` picks randomly without replacement, and `mixed`
+  (default) takes 1 worst + 1 best + the rest randomly without repetition;
+  `--samples-seed` fixes the seed (if omitted, a new seed is generated per evaluation and
+  recorded). The file `samples/samples.json` records the indices, the reason, and the seed,
+  and old `sample_*.png` figures are removed before saving (avoiding accumulation in the
+  `test/` and `val_eval/` folders of a training run reused by several `eval_model.py`
+  calls).
 
-* `per_class_metrics.csv` é gravado em formato pt-BR para leitura direta no Excel:
-  delimitador `;`, decimal `,`, métricas em 0–1 com 4 casas (`0,8455`) e `support`
-  inteiro. O `summary.json` continua numérico para scripts/comparações.
-* `epoch_metrics.csv` registra por época: `epoch`, `train_loss`,
+* `per_class_metrics.csv` is written in pt-BR format for direct reading in Excel: `;`
+  delimiter, `,` decimal separator, metrics in 0–1 with 4 decimals (`0,8455`), and integer
+  `support`. `summary.json` remains numeric for scripts/comparisons.
+* `epoch_metrics.csv` records per epoch: `epoch`, `train_loss`,
   `train_pixel_accuracy`, `train_precision`, `train_recall`, `train_f1`,
   `val_pixel_accuracy`, `val_precision`, `val_recall`, `val_f1`,
   `test_pixel_accuracy`, `test_precision`, `test_recall`, `test_f1`,
-  `train_time_s`, `val_time_s`, `test_time_s`, `epoch_time_s`, com uma linha final
-  `TOTAL` somando os tempos. As métricas de treino são coletadas online durante o loop
-  (sem passada extra), as de validação vêm do `compute_metrics` do Trainer e as de teste
-  de uma avaliação do split de teste ao fim de cada época, sem TTA. As colunas
-  `*_pixel_accuracy` são a fração de pixels corretos (porcentagem, ex.: `77,25%`);
-  `*_precision`, `*_recall` e `*_f1` são médias macro sobre as classes presentes
-  (`0,8455`); tempos em segundos (`123,45`). No `summary.json`, `pixel_accuracy` é a
-  acurácia de pixel e `mean_accuracy` (= `macro_recall`) é a média de recall por classe.
-  Atenção: as métricas de treino são calculadas sobre batches **aumentados e
-  oversampleados** (crops de defect, rotações/affine, bordas ignoradas), então a macro
-  recall de treino fica inflada e não deve ser comparada diretamente com validação/teste.
-  Os totais também ficam em `run_info.json` e no config do modelo (`timings`).
-  `--clean-train-eval N` avalia ao final o melhor checkpoint em `N` imagens do treino
-  sem augmentação, salvando em `runs/.../train_eval/` para medir overfitting de forma
-  honesta.
-* O `eval_model.py` mantém a pasta própria da execução e também copia os resultados para
-  a pasta do treino que gerou o modelo (`runs/<treino>/test/`, ou
-  `runs/<treino>/val_eval/` para `--split val`). O `summary.json` registra o tempo total
-  da avaliação em `metrics.eval_time_s`.
+  `train_time_s`, `val_time_s`, `test_time_s`, `epoch_time_s`, with a final `TOTAL` row
+  summing the times. Training metrics are collected online during the loop (no extra pass),
+  validation metrics come from the Trainer's `compute_metrics`, and test metrics come from
+  an evaluation of the test split at the end of each epoch, without TTA. The
+  `*_pixel_accuracy` columns are the fraction of correct pixels (percentage, e.g. `77,25%`);
+  `*_precision`, `*_recall`, and `*_f1` are macro averages over the classes present
+  (`0,8455`); times in seconds (`123,45`). In `summary.json`, `pixel_accuracy` is the pixel
+  accuracy and `mean_accuracy` (= `macro_recall`) is the average per-class recall.
+  Note: training metrics are computed over **augmented and oversampled** batches (defect
+  crops, rotations/affine, ignored borders), so training macro recall is inflated and should
+  not be compared directly with validation/test. The totals are also in `run_info.json` and
+  in the model config (`timings`). `--clean-train-eval N` evaluates at the end the best
+  checkpoint on `N` training images without augmentation, saving to `runs/.../train_eval/`
+  to measure overfitting honestly.
+* `eval_model.py` keeps its own run folder and also copies the results to the training
+  folder that produced the model (`runs/<train>/test/`, or `runs/<train>/val_eval/` for
+  `--split val`). The `summary.json` records the total evaluation time in
+  `metrics.eval_time_s`.
 
-## Como executar
+## How to run
 
-Os defaults do `train.py` correspondem à receita principal: SegFormer B0 inicializado
-em `nvidia/segformer-b0-finetuned-ade-512-512`, 384×672, `aug=strong_v2`,
-`oversample=defect`, `defect-crop-prob=0.5`, weighted CE, cosine, lr 1e-4, 60 épocas,
-batch 2 × grad-accum 8 (efetivo 16), fp16. O modelo final é salvo em
-`experiments/<exp>/model` e os logs em `runs/<exp>_<timestamp>/` (incluindo a avaliação
-de validação com métricas por classe em `runs/.../val/`).
+The defaults of `train.py` correspond to the main recipe: SegFormer B0 initialized from
+`nvidia/segformer-b0-finetuned-ade-512-512`, 384×672, `aug=strong_v2`,
+`oversample=defect`, `defect-crop-prob=0.5`, weighted CE, cosine, lr 1e-4, 60 epochs,
+batch 2 × grad-accum 8 (effective 16), fp16. The final model is saved to
+`experiments/<exp>/model` and the logs to `runs/<exp>_<timestamp>/` (including the
+validation evaluation with per-class metrics in `runs/.../val/`).
 
 ```powershell
-# Treino (receita principal; sobrescreva flags para variar experimentos)
+# Training (main recipe; override flags to vary experiments)
 python train.py
 
-# Avaliação no teste: usa automaticamente o modelo mais recente de experiments/*/model
-# (fallback: ./segformer-liaci-final), com TTA de flip horizontal por padrão
+# Test evaluation: automatically uses the most recent model in experiments/*/model
+# (fallback: ./segformer-liaci-final), with horizontal-flip TTA by default
 python eval_model.py
 
-# Opcional: especificar modelo/sem TTA/validação
+# Optional: specify model/no TTA/validation
 python eval_model.py --model-dir experiments/segformer/model --split val --tta none
 
-# Baseline CNN (UNet MobileNetV2)
+# CNN baseline (UNet MobileNetV2)
 python train_cnn.py --exp e7_unet_mnv2 --arch unet --encoder mobilenet_v2
 
-# Baselines/ablações: receita anterior ou sem os ajustes de defect
+# Baselines/ablations: previous recipe or without the defect adjustments
 python train.py --exp baseline_old --aug strong --oversample none --defect-crop-prob 0
 python train.py --exp e_def_aug --aug strong_v2 --oversample none --defect-crop-prob 0
 python train.py --exp e_def_os --aug strong_v2 --oversample defect --defect-crop-prob 0
 
-# Opcional: ajuste de loss/peso complementar (sem mudança de código)
+# Optional: complementary loss/weight adjustment (no code changes)
 python train.py --exp e_def_loss --loss weighted_ce_dice --weight-clip-max 4.0
 
-# Comparação dos experimentos
+# Experiment comparison
 python compare_runs.py
 ```
 
-> Observação: o `data.py` define `USE_HUB_KERNELS=NO`, desativando a kernelização
-> remota opcional do `transformers` (que pode tentar baixar kernels do HF Hub e falhar
-> com HTTP 429 durante `model.eval()`). O modelo usa o fallback PyTorch padrão.
+> Note: `data.py` sets `USE_HUB_KERNELS=NO`, disabling the optional remote kernelization
+> of `transformers` (which may try to download kernels from the HF Hub and fail with
+> HTTP 429 during `model.eval()`). The model uses the standard PyTorch fallback.
 
-## Experimentos e resultados
+## Experiments and results
 
 ### Baseline (E0)
 
-SegFormer B0 inicializado de `nvidia/mit-b0`, resolução 384×672, CE simples, AdamW
-lr 6e-5 (linear), 40 épocas, batch efetivo 8. Melhor época pela validação: 36.
-Teste (191 imagens): **mIoU todas as classes 0,478 | mIoU foreground 0,451 | pixel
-accuracy 0,821**.
+SegFormer B0 initialized from `nvidia/mit-b0`, 384×672 resolution, plain CE, AdamW
+lr 6e-5 (linear), 40 epochs, effective batch 8. Best epoch by validation: 36.
+Test (191 images): **mIoU all classes 0.478 | foreground mIoU 0.451 | pixel
+accuracy 0.821**.
 
-| classe | IoU | F1 | precisão | recall | suporte (px) |
+| class | IoU | F1 | precision | recall | support (px) |
 |---|---|---|---|---|---|
-| ship_hull | 0.773 | 0.872 | 0.852 | 0.893 | 22.406.756 |
-| propeller | 0.737 | 0.849 | 0.809 | 0.892 | 4.173.991 |
-| sea_chest_grating | 0.717 | 0.835 | 0.790 | 0.885 | 3.793.526 |
-| over_board_valve | 0.644 | 0.784 | 0.734 | 0.841 | 157.687 |
-| marine_growth | 0.464 | 0.634 | 0.713 | 0.570 | 3.920.447 |
-| bilge_keel | 0.448 | 0.618 | 0.625 | 0.612 | 1.246.316 |
-| anode | 0.390 | 0.561 | 0.604 | 0.524 | 195.606 |
-| paint_peel | 0.291 | 0.451 | 0.438 | 0.464 | 1.454.438 |
-| corrosion | 0.042 | 0.081 | 0.320 | 0.046 | 476.696 |
-| defect | 0.000 | 0.000 | 0.000 | 0.000 | 20.477 |
-| *(background)* | 0.747 | 0.855 | 0.887 | 0.825 | 11.441.228 |
+| ship_hull | 0.773 | 0.872 | 0.852 | 0.893 | 22,406,756 |
+| propeller | 0.737 | 0.849 | 0.809 | 0.892 | 4,173,991 |
+| sea_chest_grating | 0.717 | 0.835 | 0.790 | 0.885 | 3,793,526 |
+| over_board_valve | 0.644 | 0.784 | 0.734 | 0.841 | 157,687 |
+| marine_growth | 0.464 | 0.634 | 0.713 | 0.570 | 3,920,447 |
+| bilge_keel | 0.448 | 0.618 | 0.625 | 0.612 | 1,246,316 |
+| anode | 0.390 | 0.561 | 0.604 | 0.524 | 195,606 |
+| paint_peel | 0.291 | 0.451 | 0.438 | 0.464 | 1,454,438 |
+| corrosion | 0.042 | 0.081 | 0.320 | 0.046 | 476,696 |
+| defect | 0.000 | 0.000 | 0.000 | 0.000 | 20,477 |
+| *(background)* | 0.747 | 0.855 | 0.887 | 0.825 | 11,441,228 |
 
-Principais confusões: `corrosion` → marine_growth (42%), paint_peel (25%) e ship_hull
-(21%); `defect` → propeller (68%); `paint_peel` → ship_hull (26%). O gargalo está nas
-classes raras/de superfície, motivando loss ponderada, resolução nativa, augmentação
-mais forte, inicialização com decoder pré-treinado e oversampling.
+Main confusions: `corrosion` → marine_growth (42%), paint_peel (25%), and ship_hull
+(21%); `defect` → propeller (68%); `paint_peel` → ship_hull (26%). The bottleneck is in
+the rare/surface classes, motivating weighted loss, native resolution, stronger
+augmentation, initialization with a pre-trained decoder, and oversampling.
 
 ### TTA (E1)
 
-No baseline, em validação: sem TTA mIoU fg 0,4405; com flip horizontal 0,4434; com
-flip H+V 0,4401. Adotamos TTA de flip horizontal na avaliação final.
+On the baseline, on validation: without TTA foreground mIoU 0.4405; with horizontal flip
+0.4434; with H+V flip 0.4401. We adopted horizontal-flip TTA for the final evaluation.
 
-### Receita v1 (E2)
+### Recipe v1 (E2)
 
-SegFormer B0 inicializado em `nvidia/segformer-b0-finetuned-ade-512-512`, resolução
-384×672, augmentação forte, weighted CE (1/√frequência), cosine, lr 1e-4, 60 épocas,
-batch efetivo 16, fp16. Melhor época pela validação: 44 (**val mIoU fg 0,505**).
-Teste com TTA de flip horizontal: **mIoU todas 0,488 | mIoU foreground 0,464 | pixel
-accuracy 0,810**. Destaques: `corrosion` 0,042 → **0,238** (recall 0,47),
-`anode` 0,390 → 0,434, `marine_growth` 0,464 → 0,505, `over_board_valve` 0,644 → 0,531;
-`defect` permaneceu 0.000 (classe mais rara).
+SegFormer B0 initialized from `nvidia/segformer-b0-finetuned-ade-512-512`, 384×672
+resolution, strong augmentation, weighted CE (1/√frequency), cosine, lr 1e-4, 60 epochs,
+effective batch 16, fp16. Best epoch by validation: 44 (**val foreground mIoU 0.505**).
+Test with horizontal-flip TTA: **mIoU all 0.488 | foreground mIoU 0.464 | pixel
+accuracy 0.810**. Highlights: `corrosion` 0.042 → **0.238** (recall 0.47),
+`anode` 0.390 → 0.434, `marine_growth` 0.464 → 0.505, `over_board_valve` 0.644 → 0.531;
+`defect` remained 0.000 (rarest class).
 
-### Receita v2 (run `segformer_2026-12-21_09-36-34`) e diagnóstico
+### Recipe v2 (run `segformer_2026-12-21_09-36-34`) and diagnosis
 
-Configuração: SegFormer B0 ADE-512, 384×672, `aug=strong_v2`, `defect_crop_prob=0.5`,
-`oversample=defect`, weighted CE, cosine lr 1e-4, 60 épocas, batch 2 × grad_accum 8
-(efetivo 16), `weight_decay=0.01`, fp16. Melhor validação: época 49, **mIoU fg 0,5270**
-(mIoU total 0,5495, pixel acc 84,5%, macro F1 0,6851). Teste com TTA hflip (run
-`2026-12-21_17-12-27`): **mIoU fg 0,4905 | mIoU total 0,5133 | pixel acc 81,5% |
-macro P 0,642 / R 0,704 / F1 0,657**.
+Configuration: SegFormer B0 ADE-512, 384×672, `aug=strong_v2`, `defect_crop_prob=0.5`,
+`oversample=defect`, weighted CE, cosine lr 1e-4, 60 epochs, batch 2 × grad_accum 8
+(effective 16), `weight_decay=0.01`, fp16. Best validation: epoch 49, **foreground mIoU
+0.5270** (total mIoU 0.5495, pixel acc 84.5%, macro F1 0.6851). Test with hflip TTA (run
+`2026-12-21_17-12-27`): **foreground mIoU 0.4905 | total mIoU 0.5133 | pixel acc 81.5% |
+macro P 0.642 / R 0.704 / F1 0.657**.
 
-Principais confusões no teste (linhas = real):
-- `defect`: IoU 0,188, recall 26,2%, precision 39,7%; 47,0% vira `propeller`, 17,6%
-  `sea_chest_grating` (classe com 0,04% dos pixels de teste e 52 imagens no treino).
-- `corrosion`: IoU 0,312, recall 40,0%, precision 58,6%; 31,7% vira `marine_growth`,
-  10,8% `paint_peel`, 10,4% `ship_hull`.
-- `paint_peel`: IoU 0,340, recall 57,9%, precision 45,1%; 19,5% vira `ship_hull`,
-  6,5% `marine_growth`.
-- `over_board_valve` (R 93,9% / P 54,6%) e `anode` (R 79,9% / P 41,8%) estão
-  super-preditos; `ship_hull` é o principal destino de falsos positivos e erros.
-- `marine_growth`: recall 55,1%, precision 71,0%; 16,6% vira `propeller`.
+Main confusions on test (rows = true):
+- `defect`: IoU 0.188, recall 26.2%, precision 39.7%; 47.0% becomes `propeller`, 17.6%
+  `sea_chest_grating` (class with 0.04% of test pixels and 52 training images).
+- `corrosion`: IoU 0.312, recall 40.0%, precision 58.6%; 31.7% becomes `marine_growth`,
+  10.8% `paint_peel`, 10.4% `ship_hull`.
+- `paint_peel`: IoU 0.340, recall 57.9%, precision 45.1%; 19.5% becomes `ship_hull`,
+  6.5% `marine_growth`.
+- `over_board_valve` (R 93.9% / P 54.6%) and `anode` (R 79.9% / P 41.8%) are
+  over-predicted; `ship_hull` is the main destination of false positives and errors.
+- `marine_growth`: recall 55.1%, precision 71.0%; 16.6% becomes `propeller`.
 
-Interpretação das métricas: `pixel_accuracy` (81,5%) é dominada pelas 5 classes que
-somam 92,8% dos pixels (`ship_hull` 45,5%, `background` 23,2%, `propeller` 8,5%,
-`marine_growth` 8,0%, `sea_chest_grating` 7,7%), enquanto precision/recall/F1 são médias
-macro sobre 11 classes (com peso igual para `defect` e `ship_hull`). A proximidade entre
-pixel accuracy e macro recall no treino vem do oversampling/crops de `defect` e das
-augmentações, que inflam a macro recall online; validação e teste são a referência.
+Metric interpretation: `pixel_accuracy` (81.5%) is dominated by the 5 classes that
+account for 92.8% of the pixels (`ship_hull` 45.5%, `background` 23.2%, `propeller` 8.5%,
+`marine_growth` 8.0%, `sea_chest_grating` 7.7%), whereas precision/recall/F1 are macro
+averages over 11 classes (equal weight for `defect` and `ship_hull`). The closeness between
+pixel accuracy and macro recall on training comes from the oversampling/defect crops and
+the augmentations, which inflate online macro recall; validation and test are the
+reference.
 
-Regularização e otimização:
-- Já há regularização: `weight_decay=0.01` no AdamW é weight decay desacoplado (efeito
-  L2), além de `drop_path_rate=0.1` e `classifier_dropout_prob=0.1`. Dropout de
-  hidden/attention pode ser testado leve (ex.: 0.05) via `--hidden-dropout` /
-  `--attention-dropout`. L1 não é recomendado para SegFormer (exigiria penalidade
-  customizada e tende a prejudicar representações); prefira ajustar weight decay ou
-  augmentação. O gargalo atual é subajuste em classes raras, não overfitting clássico.
-- LR: a cosine+warmup funcionou e o melhor checkpoint ocorreu no fim da curva (LR já
-  baixo). LR constante `1e-4` tende a oscilar; se testar constante, use `3e-5–5e-5` com
-  warmup (`--scheduler constant_with_warmup --warmup-ratio 0.05`) e seleção por melhor
-  validação. Alternativa: `--scheduler cosine_with_min_lr --min-lr-ratio 0.05` para não
-  levar o LR a zero.
-- Batch: SegFormer usa LayerNorm (não BatchNorm), então batch pequeno não degrada
-  estatísticas. `--batch-size 4 --grad-accum 4` mantém o efetivo 16 e tende a melhorar
-  throughput; efetivo 32 (`4 × 8`) é possível com ajuste de LR/épocas.
-- AdamW (`adamw_torch`) já é adequado; manter.
+Regularization and optimization:
+- Regularization is already in place: `weight_decay=0.01` in AdamW is decoupled weight
+  decay (L2 effect), plus `drop_path_rate=0.1` and `classifier_dropout_prob=0.1`. Light
+  hidden/attention dropout can be tested (e.g. 0.05) via `--hidden-dropout` /
+  `--attention-dropout`. L1 is not recommended for SegFormer (it would require a custom
+  penalty and tends to harm representations); prefer tuning weight decay or augmentation.
+  The current bottleneck is underfitting of rare classes, not classic overfitting.
+- LR: cosine+warmup worked and the best checkpoint occurred at the end of the curve (LR
+  already low). Constant LR `1e-4` tends to oscillate; if testing constant, use `3e-5–5e-5`
+  with warmup (`--scheduler constant_with_warmup --warmup-ratio 0.05`) and selection by
+  best validation. Alternative: `--scheduler cosine_with_min_lr --min-lr-ratio 0.05` so the
+  LR does not reach zero.
+- Batch: SegFormer uses LayerNorm (not BatchNorm), so small batches do not degrade
+  statistics. `--batch-size 4 --grad-accum 4` keeps the effective 16 and tends to improve
+  throughput; effective 32 (`4 × 8`) is possible with LR/epoch adjustment.
+- AdamW (`adamw_torch`) is already adequate; keep it.
 
-Novas opções implementadas:
-- `calibrate_bias.py`: ajusta bias aditivo por classe nos logits em validação
-  (coordinate ascent maximizando mIoU foreground), com holdout opcional para checar
-  generalização; gera `class_bias.json` para `eval_model.py --class-bias`.
-- `--focused-crop-classes defect,corrosion,paint_peel` e `--focused-crop-prob`: crop
-  focado em múltiplas classes raras (`--defect-crop-prob` continua aceito).
-- `--aug strong_v3`: jitter fotométrico mais fraco e sem hue (preserva cor/textura para
-  distinguir `corrosion` de `marine_growth`).
-- `--loss weighted_focal_dice` e `--class-weights defect=3.5,corrosion=2.2,...` para
-  ajustar pesos sem mudar código; `--oversample-repeats` para repetições customizadas.
+New options implemented:
+- `calibrate_bias.py`: adjusts a per-class additive bias on the logits on validation
+  (coordinate ascent maximizing foreground mIoU), with an optional holdout to check
+  generalization; generates `class_bias.json` for `eval_model.py --class-bias`.
+- `--focused-crop-classes defect,corrosion,paint_peel` and `--focused-crop-prob`: crop
+  focused on multiple rare classes (`--defect-crop-prob` is still accepted).
+- `--aug strong_v3`: weaker photometric jitter and no hue (preserves color/texture to
+  distinguish `corrosion` from `marine_growth`).
+- `--loss weighted_focal_dice` and `--class-weights defect=3.5,corrosion=2.2,...` to
+  adjust weights without changing code; `--oversample-repeats` for custom repeats.
 - `--val-tta`, `--clean-train-eval`, `--scheduler constant/constant_with_warmup/
-  cosine_with_min_lr`, `--min-lr-ratio` e flags de dropout.
-- Colunas do `epoch_metrics.csv` renomeadas para `*_pixel_accuracy`.
+  cosine_with_min_lr`, `--min-lr-ratio`, and dropout flags.
+- `epoch_metrics.csv` columns renamed to `*_pixel_accuracy`.
 
-Roteiro sugerido (selecionar sempre por validação; testar só ao final):
-1. Sem retreinar: comparar `eval_model.py --split val --tta none|hflip|hvflip` e
-   `--image-size 576x1024`; rodar `calibrate_bias.py --holdout 0.25` e aplicar
-   `--class-bias` no teste apenas se o holdout melhorar.
-2. Retreino A (loss/pesos): `--loss weighted_ce_dice --dice-weight 0.5
+Suggested roadmap (always select by validation; test only at the end):
+1. Without retraining: compare `eval_model.py --split val --tta none|hflip|hvflip` and
+   `--image-size 576x1024`; run `calibrate_bias.py --holdout 0.25` and apply
+   `--class-bias` on test only if the holdout improves.
+2. Retrain A (loss/weights): `--loss weighted_ce_dice --dice-weight 0.5
    --class-weights defect=3.5,corrosion=2.2,marine_growth=0.55,over_board_valve=1.1,anode=1.0,bilge_keel=0.7
-   --max-grad-norm 2.0`. Reduzir pesos de valve/anode/bilge_keel (super-preditos) e
-   aumentar defect/corrosion/marine_growth (sub-recall).
-3. Retreino B (dados): melhor de A + `--aug strong_v3 --focused-crop-classes
-   defect,corrosion,paint_peel --focused-crop-prob 0.5` e repetições extras de imagens
-   com corrosion via `--oversample-repeats defect=6,corrosion=3,paint_peel=2`.
-4. Retreino C (capacidade/resolução): B1 ADE-512 em 384×672 ou B0 em 512×896/576×1024
-   (batch 1 × grad_accum 16 e/ou `--grad-checkpointing` se faltar VRAM na GPU de 8 GB),
-   avaliando na resolução correspondente.
-5. Calibrar bias no melhor checkpoint validado e reportar val/teste.
+   --max-grad-norm 2.0`. Reduce the weights of valve/anode/bilge_keel (over-predicted) and
+   increase defect/corrosion/marine_growth (under-recall).
+3. Retrain B (data): best of A + `--aug strong_v3 --focused-crop-classes
+   defect,corrosion,paint_peel --focused-crop-prob 0.5` and extra repeats of images
+   with corrosion via `--oversample-repeats defect=6,corrosion=3,paint_peel=2`.
+4. Retrain C (capacity/resolution): B1 ADE-512 at 384×672 or B0 at 512×896/576×1024
+   (batch 1 × grad_accum 16 and/or `--grad-checkpointing` if VRAM runs out on the 8 GB GPU),
+   evaluating at the corresponding resolution.
+5. Calibrate the bias on the best validated checkpoint and report val/test.
 
-Exemplos de comandos:
+Example commands:
 ```powershell
-# Calibração de viés em validação (com holdout interno)
+# Bias calibration on validation (with internal holdout)
 python calibrate_bias.py --model-dir experiments/segformer/model --split val --tta hflip --holdout 0.25
 
-# Avaliação com bias calibrado
+# Evaluation with calibrated bias
 python eval_model.py --split test --tta hflip --class-bias runs/calib_<timestamp>/class_bias.json
 
-# Avaliação em resolução maior sem retreinar
+# Evaluation at higher resolution without retraining
 python eval_model.py --split val --tta hflip --image-size 576x1024
 
-# Retreino com loss combinada e pesos ajustados
+# Retraining with combined loss and adjusted weights
 python train.py --exp e_v3_ce_dice --loss weighted_ce_dice --dice-weight 0.5 --class-weights "defect=3.5,corrosion=2.2,marine_growth=0.55,over_board_valve=1.1,anode=1.0,bilge_keel=0.7" --max-grad-norm 2.0 --val-tta hflip --clean-train-eval 200
 ```
 
-### Resultados consolidados das rodadas de 5 seeds (v3, v5 e v6)
+### Consolidated results of the 5-seed rounds (v3, v5, and v6)
 
-Todas as rodadas de 5 seeds usam a mesma base: SegFormer B0 ADE-512, `aug=strong_v3`,
-`weighted_ce_dice` com `dice_weight=0.5`, AdamW (cosine + warmup, lr 1e-4), batch 4 ×
-grad_accum 4, `--max-grad-norm 2.0`, seleção de checkpoint pela validação **sem TTA** e
-avaliação final com TTA `hvflip` (melhor TTA em validação e teste nas 5 seeds da v3;
-`none` foi pior e `hflip` intermediária).
+All 5-seed rounds use the same base: SegFormer B0 ADE-512, `aug=strong_v3`,
+`weighted_ce_dice` with `dice_weight=0.5`, AdamW (cosine + warmup, lr 1e-4), batch 4 ×
+grad_accum 4, `--max-grad-norm 2.0`, checkpoint selection by validation **without TTA**, and
+final evaluation with `hvflip` TTA (best TTA on validation and test across the 5 seeds of
+v3; `none` was worse and `hflip` intermediate).
 
-| Receita | Resolução | Épocas | Val mIoU_fg | Teste mIoU_fg | Teste macro F1 | Pixel acc (teste) | Modelos |
+| Recipe | Resolution | Epochs | Val mIoU_fg | Test mIoU_fg | Test macro F1 | Pixel acc (test) | Models |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| v3 baseline (5 seeds) | 384×672 | 52 | 0,532 ± 0,010 | 0,504 ± 0,015 | 0,667 ± 0,013 | 0,820 ± 0,007 | `experiments/v3_baseline/sXX/model` |
-| v4 regularização (1 seed, descartada) | 384×672 | 52 | 0,541 | 0,499 (hflip) | 0,661 | 0,821 | `experiments/e_v4_reg_bilge/model` |
-| v5 resolução (5 seeds) | 512×896 | 52 | 0,528 ± 0,008 | **0,511 ± 0,010** | 0,674 ± 0,010 | 0,821 ± 0,002 | `experiments/v5_res512/sXX/model` |
-| v6 balanceada (5 seeds) | 512×896 | 47 | 0,531 ± 0,014 | 0,510 ± 0,007 | 0,673 ± 0,005 | 0,821 ± 0,007 | `experiments/v6_balance/sXX/model` |
+| v3 baseline (5 seeds) | 384×672 | 52 | 0.532 ± 0.010 | 0.504 ± 0.015 | 0.667 ± 0.013 | 0.820 ± 0.007 | `experiments/v3_baseline/sXX/model` |
+| v4 regularization (1 seed, discarded) | 384×672 | 52 | 0.541 | 0.499 (hflip) | 0.661 | 0.821 | `experiments/e_v4_reg_bilge/model` |
+| v5 resolution (5 seeds) | 512×896 | 52 | 0.528 ± 0.008 | **0.511 ± 0.010** | 0.674 ± 0.010 | 0.821 ± 0.002 | `experiments/v5_res512/sXX/model` |
+| v6 balanced (5 seeds) | 512×896 | 47 | 0.531 ± 0.014 | 0.510 ± 0.007 | 0.673 ± 0.005 | 0.821 ± 0.007 | `experiments/v6_balance/sXX/model` |
 
-- As três rodadas são estatisticamente indistinguíveis no teste (teste t pareado,
-  p ≥ 0,23): v5 − v3 = +0,0066 ± 0,0127 (p ≈ 0,31; Wilcoxon p ≈ 0,44); v6 − v5 =
-  −0,0010 ± 0,0095 (p ≈ 0,82); v6 − v3 = +0,0056 ± 0,0095 (p ≈ 0,26). A v3 é a mais
-  barata (~3,5 h/seed); a v5 tem a maior média; a v6 tem a menor variabilidade
-  (dp 0,007 no mIoU_fg e 0,005 no macro F1).
-- v3 → v5: ganhos em `anode` (IoU 0,430 → 0,494), `defect` (0,192 → 0,212),
-  `paint_peel` (0,364 → 0,380) e `marine_growth` (0,503 → 0,517); regressão em
-  `bilge_keel` (0,465 → 0,419).
-- v5 → v6 (rebalanceamento): recupera parcialmente `bilge_keel` (0,419 → 0,441) e
-  melhora `paint_peel` (0,380 → 0,393) e `corrosion` (0,298 → 0,304), mas reduz `anode`
-  (0,494 → 0,470), `defect` (0,212 → 0,205) e `over_board_valve` (0,554 → 0,543).
-  Da v3 para a v6: `paint_peel` +0,029, `anode` +0,040, `defect` +0,013, `bilge_keel`
-  −0,024.
-- Confusões persistentes nas três rodadas: `defect` → `propeller` (45% do recall
-  perdido) e `paint_peel`; `corrosion` → `marine_growth` (36%) e `ship_hull`;
-  `paint_peel`/`bilge_keel` → `ship_hull`; `over_board_valve`/`anode` super-preditos.
-- Tempo de treino por seed: ~3,5 h na v3 (384×672), 4,5 h na v5 e 4,8 h na v6
-  (512×896, RTX 2070 SUPER 8 GB). Logs: `runs/e_v6_sXX_<timestamp>/` (com `val/` e
-  `train_eval/`) e `runs/e_v6_sXX_test_<timestamp>/`.
+- The three rounds are statistically indistinguishable on test (paired t-test,
+  p ≥ 0.23): v5 − v3 = +0.0066 ± 0.0127 (p ≈ 0.31; Wilcoxon p ≈ 0.44); v6 − v5 =
+  −0.0010 ± 0.0095 (p ≈ 0.82); v6 − v3 = +0.0056 ± 0.0095 (p ≈ 0.26). v3 is the
+  cheapest (~3.5 h/seed); v5 has the highest mean; v6 has the lowest variability
+  (sd 0.007 in mIoU_fg and 0.005 in macro F1).
+- v3 → v5: gains in `anode` (IoU 0.430 → 0.494), `defect` (0.192 → 0.212),
+  `paint_peel` (0.364 → 0.380), and `marine_growth` (0.503 → 0.517); regression in
+  `bilge_keel` (0.465 → 0.419).
+- v5 → v6 (rebalancing): partially recovers `bilge_keel` (0.419 → 0.441) and
+  improves `paint_peel` (0.380 → 0.393) and `corrosion` (0.298 → 0.304), but reduces
+  `anode` (0.494 → 0.470), `defect` (0.212 → 0.205), and `over_board_valve` (0.554 → 0.543).
+  From v3 to v6: `paint_peel` +0.029, `anode` +0.040, `defect` +0.013, `bilge_keel`
+  −0.024.
+- Persistent confusions in all three rounds: `defect` → `propeller` (45% of the lost
+  recall) and `paint_peel`; `corrosion` → `marine_growth` (36%) and `ship_hull`;
+  `paint_peel`/`bilge_keel` → `ship_hull`; `over_board_valve`/`anode` over-predicted.
+- Training time per seed: ~3.5 h for v3 (384×672), 4.5 h for v5, and 4.8 h for v6
+  (512×896, RTX 2070 SUPER 8 GB). Logs: `runs/e_v6_sXX_<timestamp>/` (with `val/` and
+  `train_eval/`) and `runs/e_v6_sXX_test_<timestamp>/`.
 
-### Comandos das rodadas de 5 seeds (v3, v5 e v6)
+### Commands of the 5-seed rounds (v3, v5, and v6)
 
-Comandos executados em PowerShell, repetindo para `s = 42..46`. A Rodada 2 (v5) usa o
-mesmo comando da Rodada 1, trocando `--exp`/`--out-dir`, adicionando `--image-size 512x896`
-e usando `--val-tta hvflip`. A Rodada 3 (v6) mantém a base da v5 e altera apenas o
-balanceamento: `bilge_keel` de 0,7 → 1,0, `corrosion` e `defect` de 3,0 → 3,3,
-`bilge_keel` nos crops focados (`defect,corrosion,bilge_keel`, prob 0,6) e repetições
-`defect=6,corrosion=5,over_board_valve=2,anode=2,bilge_keel=3` (2.624 amostras; 47 épocas
-para manter o orçamento de passos da v5).
+Commands run in PowerShell, repeating for `s = 42..46`. Round 2 (v5) uses the same command
+as Round 1, changing `--exp`/`--out-dir`, adding `--image-size 512x896`, and using
+`--val-tta hvflip`. Round 3 (v6) keeps the v5 base and changes only the balancing:
+`bilge_keel` from 0.7 → 1.0, `corrosion` and `defect` from 3.0 → 3.3,
+`bilge_keel` in the focused crops (`defect,corrosion,bilge_keel`, prob 0.6), and repeats
+`defect=6,corrosion=5,over_board_valve=2,anode=2,bilge_keel=3` (2,624 samples; 47 epochs
+to keep the v5 step budget).
 
 ```powershell
-# Rodada 1 (v3, 384x672)
+# Round 1 (v3, 384x672)
 python train.py --exp "e_v3_s$s" --out-dir "experiments/v3_baseline/s$s" --seed $s `
   --aug strong_v3 --loss weighted_ce_dice --dice-weight 0.5 `
   --class-weights "corrosion=3.0,defect=3.0,over_board_valve=1.6,anode=1.1,bilge_keel=0.7" `
@@ -346,10 +345,10 @@ python train.py --exp "e_v3_s$s" --out-dir "experiments/v3_baseline/s$s" --seed 
   --batch-size 4 --grad-accum 4 --max-grad-norm 2.0 --epochs 52 `
   --val-tta none --clean-train-eval 200
 
-# Rodada 2 (v5, 512x896): mesmo comando com
+# Round 2 (v5, 512x896): same command with
 #   --exp "e_v5_s$s" --out-dir "experiments/v5_res512/s$s" --image-size 512x896 --val-tta hvflip
 
-# Rodada 3 (v6, 512x896, balanceada)
+# Round 3 (v6, 512x896, balanced)
 python train.py --exp "e_v6_s$s" --out-dir "experiments/v6_balance/s$s" --seed $s `
   --image-size 512x896 --aug strong_v3 --loss weighted_ce_dice --dice-weight 0.5 `
   --class-weights "corrosion=3.3,defect=3.3,over_board_valve=1.6,anode=1.1,bilge_keel=1.0" `
@@ -359,50 +358,53 @@ python train.py --exp "e_v6_s$s" --out-dir "experiments/v6_balance/s$s" --seed $
   --val-tta hvflip --clean-train-eval 200
 ```
 
-**Avaliação.** Quando `--val-tta` é informado, o `train.py` já salva a validação com TTA em
-`runs/EXP_<timestamp>/val/`. O teste foi avaliado com:
+**Evaluation.** When `--val-tta` is given, `train.py` already saves the validation with TTA to
+`runs/EXP_<timestamp>/val/`. Test was evaluated with:
 
 ```powershell
-python eval_model.py --model-dir "experiments/<rodada>/s$s/model" --split test `
-  --tta hvflip --name "e_<versao>_s${s}_test"
+python eval_model.py --model-dir "experiments/<round>/s$s/model" --split test `
+  --tta hvflip --name "e_<version>_s${s}_test"
 ```
 
-Os valores da v3 com TTA `hvflip` (Tabelas 4–6 do relatório) foram obtidos reavaliando os
-mesmos modelos com `--tta hvflip`. Em caso de OOM em 512×896, usar
-`--batch-size 2 --grad-accum 8`. Estatísticas consolidadas das três rodadas (por seed, por
-classe e testes pareados) em `relatorio/dados/comparacao_v3_v5_v6.json`.
+The v3 values with `hvflip` TTA (Tables 4–6 of the report) were obtained by re-evaluating
+the same models with `--tta hvflip`. In case of OOM at 512×896, use
+`--batch-size 2 --grad-accum 8`. Consolidated statistics of the three rounds (per seed, per
+class, and paired tests) are in `relatorio/dados/comparacao_v3_v5_v6.json`.
 
-### Estrutura de arquivos e artefatos
+### File structure and artifacts
 
-- `runs/EXP_TIMESTAMP/`: configuração, logs (`epoch_metrics.csv`, `eval_log.csv`),
-  matrizes de confusão (CSV e PNG), métricas por classe, `summary.json`, `run_info.json` e
-  subpastas `val/`, `test/`, `train_eval/` e `samples/`.
-- `experiments/`: modelos e `train_config.json` por rodada e seed (`v3_baseline/sXX`,
-  `v5_res512/sXX`, `v6_balance/sXX`) e modelos únicos das receitas v3/v4.
-- `relatorio/dados/`: `v3_hvflip_5seeds.json` (avaliação da v3 com TTA `hvflip`, por
-  seed) e `comparacao_v3_v5_v6.json` (estatísticas das três rodadas, por classe e por
+- `runs/EXP_TIMESTAMP/`: configuration, logs (`epoch_metrics.csv`, `eval_log.csv`),
+  confusion matrices (CSV and PNG), per-class metrics, `summary.json`, `run_info.json`, and
+  `val/`, `test/`, `train_eval/`, and `samples/` subfolders.
+- `experiments/`: models and `train_config.json` per round and seed (`v3_baseline/sXX`,
+  `v5_res512/sXX`, `v6_balance/sXX`) and single models of the v3/v4 recipes.
+- `relatorio/dados/`: `v3_hvflip_5seeds.json` (evaluation of v3 with `hvflip` TTA, per
+  seed) and `comparacao_v3_v5_v6.json` (statistics of the three rounds, per class and per
   seed).
-- `relatorio/relatorio.tex`, `relatorio/figuras/` e `relatorio/gerar_figuras.py`: fonte,
-  figuras e script que regenera as figuras a partir de `runs/` e `relatorio/dados/`.
+- `relatorio/relatorio.tex`, `relatorio/relatorio_en.tex`, `relatorio/figuras/`, and
+  `relatorio/gerar_figuras.py`: Portuguese and English report sources, figures, and the
+  script that regenerates the figures from `runs/` and `relatorio/dados/`.
 
-Outros experimentos possíveis, caso haja tempo: focal ponderado (`weighted_focal_dice`),
-SegFormer B1 ADE-512 (batch 2 × 8 ou `--grad-checkpointing`), EMA/SWA e ensemble dos
-checkpoints das 5 seeds, copy-paste de patches de classes raras, Lovász-Softmax,
-baselines CNN (U-Net MobileNetV2 / DeepLabV3+). A matriz de confusão, as figuras e os
-testes estatísticos das rodadas estão detalhados em
-[`relatorio/relatorio.tex`](relatorio/relatorio.tex).
+Other possible experiments, if time allows: weighted focal (`weighted_focal_dice`),
+SegFormer B1 ADE-512 (batch 2 × 8 or `--grad-checkpointing`), EMA/SWA and ensembling of the
+5 seeds' checkpoints, copy-paste of rare-class patches, Lovász-Softmax, CNN baselines
+(U-Net MobileNetV2 / DeepLabV3+). The confusion matrix, figures, and statistical tests of
+the rounds are detailed in [`relatorio/relatorio.tex`](relatorio/relatorio.tex) (Portuguese)
+and [`relatorio/relatorio_en.tex`](relatorio/relatorio_en.tex) (English).
 
-## Relatório LaTeX
+## LaTeX report
 
-O documento consolidado do projeto (metodologia, implementação, resultados por receita,
-três rodadas de 5 seeds — v3, v5 e v6 —, análise de confusões e trabalhos futuros) está
-em [`relatorio/relatorio.tex`](relatorio/relatorio.tex), com o PDF compilado em
-[`relatorio/relatorio.pdf`](relatorio/relatorio.pdf) e as figuras em
-`relatorio/figuras/` (regeneráveis com `python relatorio/gerar_figuras.py`). Para compilar
-no Overleaf, envie a pasta `relatorio/` completa (`relatorio.tex` + `figuras/`) ou copie o
-conteúdo do `.tex` e faça upload das figuras.
+The consolidated project document (methodology, implementation, results per recipe, three
+5-seed rounds — v3, v5, and v6 —, confusion analysis, and future work) is available in
+**Portuguese** in [`relatorio/relatorio.tex`](relatorio/relatorio.tex) (PDF:
+[`relatorio/relatorio.pdf`](relatorio/relatorio.pdf)) and in **English** in
+[`relatorio/relatorio_en.tex`](relatorio/relatorio_en.tex) (PDF:
+[`relatorio/relatorio_en.pdf`](relatorio/relatorio_en.pdf)), with figures in
+`relatorio/figuras/` (regenerable with `python relatorio/gerar_figuras.py`). To compile in
+Overleaf, upload the complete `relatorio/` folder (`.tex` file + `figuras/`) or copy the
+content of the `.tex` file and upload the figures.
 
-## Referências
+## References
 
 * Waszak, M., Cardaillac, A., Elvesæter, B., Rødølen, F., Ludvigsen, M. (2023).
   *Semantic Segmentation in Underwater Ship Inspections: Benchmark and Data Set*.
